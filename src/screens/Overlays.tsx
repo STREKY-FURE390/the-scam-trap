@@ -112,6 +112,7 @@ export function HowToModal({ open, onClose }: { open: boolean; onClose: () => vo
     ['Look before you leap', 'Tap a card (or Enter) to read it. Tap suspicious words, or press 1–9, to collect clues. Press V to verify on the official number. It’s safe, but costs seconds.'],
     ['Watch your panic', 'Scams sitting on screen raise panic. Above 60 the screen blurs, above 80 it shakes, and at 100 your thumb taps the most urgent card for you.'],
     ['Breathe', 'Hold Space (or the Breathe button) to bring panic down. The phone keeps going while you do.'],
+    ['Night Ops', 'Scams you report with a clue become leads. At night, pick a ring on the city map and breach its server by rotating circuit nodes before time runs out. A ring you take down stops sending scams for the rest of the run.'],
     ['Live your life', 'Real messages complete your to-dos. Blocking everything fails them. Three days, ₹25,000, one family to protect.'],
   ]
   return (

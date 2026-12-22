@@ -115,6 +115,8 @@ export const ACHIEVEMENTS: Achievement[] = [
   { id: 'family_shield', title: 'Family Shield', desc: 'Get through Family Day without Amma losing a rupee.' },
   { id: 'flawless', title: 'Flawless', desc: 'Finish all three days without falling for a single scam.' },
   { id: 'cybercop', title: 'Cyber Cop', desc: 'Finish all three days on Cyber Cop.' },
+  { id: 'first_trace', title: 'Signal Traced', desc: 'Breach a scam ring at night and take it offline.' },
+  { id: 'network_down', title: 'Network Down', desc: 'Take down 5 scam rings in one run.' },
 ]
 
 export const PLAYER = {

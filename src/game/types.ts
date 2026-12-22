@@ -117,6 +117,8 @@ export interface DayState {
   events: SimEvent[]
   nextEventId: number
   over: null | 'time' | 'broke'
+  /** Templates that never arrive because their ring was taken down. */
+  offline: string[]
 }
 
 export interface DaySummary {
@@ -142,6 +144,8 @@ export interface DaySummary {
   /** Score as a share of a perfect day, 0–1. */
   ratio: number
   broke: boolean
+  /** Rings you got a lead on (a scam of theirs reported with a clue, or verified). */
+  leads: string[]
 }
 
 export interface RunState {
@@ -152,4 +156,10 @@ export interface RunState {
   days: DaySummary[]
   finished: boolean
   savedAt: number
+  /** Rings taken down at night. */
+  busted?: string[]
+  /** Leads lost on a failed breach. */
+  burned?: string[]
+  /** Nights already played (by day index). */
+  nights?: number[]
 }

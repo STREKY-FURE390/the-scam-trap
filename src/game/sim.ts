@@ -1,6 +1,7 @@
 import { DAYS, TEMPLATES } from '../data/feed'
 import { DIFFICULTIES, ENDINGS, PLAYER, type Ending } from '../data/meta'
 import type { DayState, DaySummary, Difficulty, FeedTemplate, LiveItem, Resolution, RunState, SimEvent, Verdict } from './types'
+import { RING_OF, RINGS } from '../data/rings'
 
 /* Real-time rules. Every function is pure: it takes a state and returns a new one. */
 
@@ -60,9 +61,11 @@ function spawn(s: DayState, id: string) {
   emit(s, t.channel === 'call' ? 'call' : 'arrive', `${t.sender}: ${t.preview}`)
 }
 
-export function startDay(dayIdx: number, difficulty: Difficulty, money: number, seed = 1): DayState {
+export function startDay(dayIdx: number, difficulty: Difficulty, money: number, seed = 1, busted: string[] = []): DayState {
   const day = DAYS[dayIdx]
+  const offline = RINGS.filter((r) => busted.includes(r.id)).flatMap((r) => r.templates)
   return {
+    offline,
     dayIdx,
     difficulty,
     t: 0,
@@ -211,7 +214,10 @@ export function tick(prev: DayState, dt: number, breathing: boolean): DayState {
   s.t += dt
 
   // Arrivals.
-  while (s.scriptIdx < day.script.length && day.script[s.scriptIdx].at <= s.t) spawn(s, day.script[s.scriptIdx++].id)
+  while (s.scriptIdx < day.script.length && day.script[s.scriptIdx].at <= s.t) {
+    const id = day.script[s.scriptIdx++].id
+    if (!s.offline.includes(id)) spawn(s, id)
+  }
   if (s.t >= s.nextFillerAt) {
     const [r1, seed1] = rand(s.seed)
     const [r2, seed2] = rand(seed1)
@@ -220,7 +226,7 @@ export function tick(prev: DayState, dt: number, breathing: boolean): DayState {
     s.nextFillerAt = s.t + (lo + (hi - lo) * r1) * D.spawnMult
     if (s.t < day.duration - 18 && s.items.length < MAX_ON_SCREEN - 1) {
       const live = new Set(s.items.map((i) => i.tplId))
-      const pool = day.fillers.filter((f) => !live.has(f))
+      const pool = day.fillers.filter((f) => !live.has(f) && !s.offline.includes(f))
       if (pool.length) spawn(s, pool[Math.floor(r2 * pool.length)])
     }
   }
@@ -347,13 +353,14 @@ export function summarizeDay(s: DayState): DaySummary {
     score: Math.round(got * DIFFICULTIES[s.difficulty].scoreMult),
     ratio: ideal ? Math.max(0, got) / ideal : 0,
     broke: s.over === 'broke',
+    leads: [...new Set(scams.filter((r) => r.verdict === 'good' && r.flagsFound > 0).map((r) => RING_OF[r.tplId]?.id).filter((x): x is string => !!x))],
   }
 }
 
 /* ───────── The three-day run ───────── */
 
 export function newRun(difficulty: Difficulty): RunState {
-  return { version: 2, difficulty, dayIdx: 0, money: PLAYER.startMoney, days: [], finished: false, savedAt: Date.now() }
+  return { version: 2, difficulty, dayIdx: 0, money: PLAYER.startMoney, days: [], finished: false, savedAt: Date.now(), busted: [], burned: [], nights: [] }
 }
 
 export function applyDay(run: RunState, d: DaySummary): RunState {
@@ -378,6 +385,7 @@ export interface RunReport {
   verifies: number
   daysPlayed: number
   lessons: string[]
+  ringsBusted: number
 }
 
 export function runReport(run: RunState): RunReport {
@@ -409,7 +417,8 @@ export function runReport(run: RunState): RunReport {
   else ending = ENDINGS.hardlesson
 
   return {
-    score: sum((d) => d.score),
+    score: sum((d) => d.score) + Math.round((run.busted?.length ?? 0) * RING_BONUS * DIFFICULTIES[run.difficulty].scoreMult),
+    ringsBusted: run.busted?.length ?? 0,
     grade,
     ending,
     moneyLost: PLAYER.startMoney - run.money,
@@ -427,6 +436,26 @@ export function runReport(run: RunState): RunReport {
   }
 }
 
+/* ───────── Night Ops ───────── */
+
+export const RING_BONUS = 250
+export const TRACES_PER_NIGHT = 2
+
+/** Leads you can still act on: found on any day, not yet busted or burned. */
+export function openLeads(run: RunState): string[] {
+  const done = new Set([...(run.busted ?? []), ...(run.burned ?? [])])
+  return [...new Set(run.days.flatMap((d) => d.leads ?? []))].filter((id) => !done.has(id))
+}
+
+export function resolveBreach(run: RunState, ringId: string, success: boolean): RunState {
+  if (success) return { ...run, busted: [...new Set([...(run.busted ?? []), ringId])], savedAt: Date.now() }
+  return { ...run, burned: [...new Set([...(run.burned ?? []), ringId])], savedAt: Date.now() }
+}
+
+export function endNight(run: RunState, dayIdx: number): RunState {
+  return { ...run, nights: [...new Set([...(run.nights ?? []), dayIdx])], savedAt: Date.now() }
+}
+
 export function earnedAchievements(run: RunState): string[] {
   const out: string[] = []
   const d = run.days
@@ -440,5 +469,7 @@ export function earnedAchievements(run: RunState): string[] {
   const all = run.finished && d.length === DAYS.length && !d.some((x) => x.broke)
   if (all && d.every((x) => x.scamsFellFor === 0)) out.push('flawless')
   if (all && run.difficulty === 'cybercop') out.push('cybercop')
+  if ((run.busted?.length ?? 0) >= 1) out.push('first_trace')
+  if ((run.busted?.length ?? 0) >= 5) out.push('network_down')
   return out
 }

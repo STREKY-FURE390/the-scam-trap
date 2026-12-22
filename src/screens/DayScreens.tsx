@@ -1,16 +1,18 @@
 import { motion } from 'framer-motion'
-import { ArrowRight, CheckCircle2, Gamepad2, ListTodo, RotateCcw } from 'lucide-react'
+import { ArrowRight, CheckCircle2, Crosshair, Gamepad2, ListTodo, Moon, RotateCcw, Skull } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { CinematicVideo } from '../components/CinematicVideo'
 import { CineButton, rupees } from '../components/ui'
 import { DAYS } from '../data/feed'
+import { RINGS } from '../data/rings'
 import type { DaySummary } from '../game/types'
 
 const FREEZE = [9.6, 19.5, 26.0]
 
 /** Before each day: what you need to get done and what's new. */
-export function DayBriefing({ dayIdx, money, onStart }: { dayIdx: number; money: number; onStart: () => void }) {
+export function DayBriefing({ dayIdx, money, onStart, busted = [] }: { dayIdx: number; money: number; onStart: () => void; busted?: string[] }) {
   const day = DAYS[dayIdx]
+  const down = RINGS.filter((r) => busted.includes(r.id))
   const btn = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     const t = window.setTimeout(() => btn.current?.focus(), 500)
@@ -60,6 +62,14 @@ export function DayBriefing({ dayIdx, money, onStart }: { dayIdx: number; money:
             </ul>
           </motion.section>
         </div>
+        {down.length > 0 && (
+          <motion.section initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.6 }} className="mt-3 rounded-2xl border border-safe/30 bg-safe/5 p-4">
+            <h2 className="label mb-2 flex items-center gap-1.5 !text-safe">
+              <Skull size={13} /> Offline because of you
+            </h2>
+            <p className="text-sm text-white/80">{down.map((r) => r.name).join(', ')}. Their scams won’t reach your phone today.</p>
+          </motion.section>
+        )}
         <p className="mt-4 font-mono text-xs text-white/45">The day lasts about {Math.round(day.duration / 60 * 10) / 10} minutes in real time. The clock doesn’t stop while you read.</p>
         <CineButton ref={btn} variant="primary" className="mt-6 w-full sm:w-auto" onClick={onStart} icon={<ArrowRight size={18} />}>
           Unlock the phone
@@ -70,7 +80,8 @@ export function DayBriefing({ dayIdx, money, onStart }: { dayIdx: number; money:
 }
 
 /** After each day: what happened, in numbers, plus the lessons from your mistakes. */
-export function DayResult({ summary, last, onNext, onRetry }: { summary: DaySummary; last: boolean; onNext: () => void; onRetry: () => void }) {
+export function DayResult({ summary, onNext, onRetry }: { summary: DaySummary; last?: boolean; onNext: () => void; onRetry: () => void }) {
+  const leads = RINGS.filter((r) => summary.leads?.includes(r.id))
   const day = DAYS[summary.dayIdx]
   const btn = useRef<HTMLButtonElement>(null)
   useEffect(() => {
@@ -119,9 +130,21 @@ export function DayResult({ summary, last, onNext, onRetry }: { summary: DaySumm
             ))}
           </ul>
         </motion.section>
+        {!summary.broke && (
+          <motion.section initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.5 }} className="mt-4 rounded-2xl border border-cyan/30 bg-cyan/5 p-4">
+            <h2 className="label mb-2 flex items-center gap-1.5 !text-cyan">
+              <Crosshair size={13} /> Leads for tonight
+            </h2>
+            <p className="text-sm text-white/80">
+              {leads.length
+                ? `Your reports gave the Cyber Cell ${leads.length} lead${leads.length > 1 ? 's' : ''}: ${leads.map((r) => r.codename).join(', ')}.`
+                : 'No new leads. Tap at least one clue on a scam before you block it, and the Cyber Cell can trace who sent it.'}
+            </p>
+          </motion.section>
+        )}
         <div className="mt-6 flex flex-col gap-3 sm:flex-row">
-          <CineButton ref={btn} variant="primary" onClick={onNext} icon={<ArrowRight size={18} />}>
-            {last || summary.broke ? 'See final report' : `Day ${day.number + 1}`}
+          <CineButton ref={btn} variant="primary" onClick={onNext} icon={summary.broke ? <ArrowRight size={18} /> : <Moon size={18} />}>
+            {summary.broke ? 'See final report' : 'Night Ops'}
           </CineButton>
           {!summary.broke && (
             <CineButton onClick={onRetry} icon={<RotateCcw size={18} />}>

@@ -38,7 +38,7 @@ export function MainMenu({
       <div className="absolute inset-0 bg-gradient-to-r from-black via-black/70 to-transparent" />
       <div className="relative z-10 flex min-h-dvh flex-col justify-center px-6 py-10 sm:px-14 lg:px-24">
         <motion.p initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.3 }} className="label !text-alert">
-          A real-time phone survival game
+          A real-time phone survival + hacking game
         </motion.p>
         <motion.h1
           initial={{ opacity: 0, y: 30, filter: 'blur(12px)' }}

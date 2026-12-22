@@ -16,6 +16,8 @@ interface Props {
   paused: boolean
   onPause: () => void
   onDayEnd: (s: DaySummary) => void
+  /** Rings taken down at night: their scams never arrive. */
+  busted?: string[]
 }
 
 interface Floater {
@@ -24,9 +26,9 @@ interface Floater {
   tone: 'good' | 'bad' | 'panic'
 }
 
-export function PhoneGame({ dayIdx, difficulty, money, paused, onPause, onDayEnd }: Props) {
+export function PhoneGame({ dayIdx, difficulty, money, paused, onPause, onDayEnd, busted = [] }: Props) {
   const day = DAYS[dayIdx]
-  const [s, setS] = useState<DayState>(() => startDay(dayIdx, difficulty, money, Math.floor(Math.random() * 1e9)))
+  const [s, setS] = useState<DayState>(() => startDay(dayIdx, difficulty, money, Math.floor(Math.random() * 1e9), busted))
   const [openUid, setOpenUid] = useState<number | null>(null)
   const [selUid, setSelUid] = useState<number | null>(null)
   const [breathing, setBreathing] = useState(false)

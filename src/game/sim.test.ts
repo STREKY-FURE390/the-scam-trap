@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { DAYS, TEMPLATES } from '../data/feed'
 import { DIFFICULTIES } from '../data/meta'
-import { act, answer, applyDay, flagIds, newRun, report, revealFlag, runReport, startDay, summarizeDay, tick, tplOf, verify } from './sim'
+import { act, answer, applyDay, flagIds, newRun, report, resolveBreach, revealFlag, runReport, startDay, summarizeDay, tick, tplOf, verify } from './sim'
+import { isSolved, makeCircuit, powered, rotateAt } from './circuit'
 import type { DayState, Difficulty } from './types'
 
 const DT = 0.1
@@ -154,3 +155,65 @@ describe('whole runs', () => {
     expect(r.panicTaps).toBe(0)
   })
 })
+
+describe('night ops', () => {
+  it('every ring template exists and is a scam', async () => {
+    const { RINGS } = await import('../data/rings')
+    for (const r of RINGS) for (const id of r.templates) expect(TEMPLATES[id]?.truth, id).toBe('scam')
+  })
+
+  it('a busted ring stops sending its scams', () => {
+    let s = startDay(0, 'detective', 25000, 7, ['kyc'])
+    for (let i = 0; i < 400; i++) s = tick(s, 0.25, false)
+    expect(s.log.some((r) => r.tplId === 's-kyc' || r.tplId === 's-otp-forward')).toBe(false)
+    let t = startDay(0, 'detective', 25000, 7)
+    for (let i = 0; i < 400; i++) t = tick(t, 0.25, false)
+    expect(t.log.some((r) => r.tplId === 's-kyc')).toBe(true)
+  })
+
+  it('reporting a scam with a clue gives a lead on its ring', () => {
+    let s = startDay(0, 'detective', 25000, 7)
+    while (!s.items.some((i) => i.tplId === 's-kyc')) s = tick(s, 0.25, false)
+    const it = s.items.find((i) => i.tplId === 's-kyc')!
+    s = revealFlag(s, it.uid, flagIds(TEMPLATES['s-kyc'])[0])
+    s = report(s, it.uid)
+    s = { ...s, over: 'time' }
+    expect(summarizeDay(s).leads).toContain('kyc')
+  })
+
+  it('a solved breach busts the ring and adds score', () => {
+    let run = newRun('detective')
+    run = resolveBreach(run, 'kyc', true)
+    run = resolveBreach(run, 'upi', false)
+    expect(run.busted).toEqual(['kyc'])
+    expect(run.burned).toEqual(['upi'])
+    expect(runReport(run).ringsBusted).toBe(1)
+  })
+})
+
+describe('circuit puzzle', () => {
+  it('generates solvable, unsolved puzzles', () => {
+    for (let seed = 1; seed < 60; seed++) {
+      for (const size of [4, 5]) {
+        const c = makeCircuit(size, seed)
+        expect(isSolved(c)).toBe(false)
+        expect(isSolved({ ...c, tiles: c.solution })).toBe(true)
+        // Every tile is just a rotation of its answer.
+        c.tiles.forEach((m, k) => expect([0, 1, 2, 3].some((n) => spin(m, n) === c.solution[k])).toBe(true))
+      }
+    }
+  })
+
+  it('rotating four times is a no-op and power follows connections', () => {
+    const c = makeCircuit(5, 3)
+    let t = c
+    for (let n = 0; n < 4; n++) t = rotateAt(t, 7)
+    expect(t.tiles).toEqual(c.tiles)
+    expect(powered({ ...c, tiles: c.solution }).size).toBeGreaterThanOrEqual(c.path.length)
+  })
+})
+
+const spin = (m: number, n: number) => {
+  for (let k = 0; k < n; k++) m = ((m << 1) | (m >> 3)) & 15
+  return m
+}

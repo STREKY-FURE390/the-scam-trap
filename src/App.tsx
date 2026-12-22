@@ -5,18 +5,19 @@ import { sound } from './audio/sound'
 import { Toasts, type Toast } from './components/ui'
 import { DAYS } from './data/feed'
 import { ACHIEVEMENTS } from './data/meta'
-import { applyDay, earnedAchievements, newRun } from './game/sim'
+import { applyDay, earnedAchievements, endNight, newRun, resolveBreach } from './game/sim'
 import { clearSave, loadAchievements, loadSave, writeAchievements, writeSave } from './game/storage'
 import type { DaySummary, Difficulty, RunState } from './game/types'
 import { DayBriefing, DayResult } from './screens/DayScreens'
 import { Dossier, Intro } from './screens/Intro'
 import { MainMenu } from './screens/Menu'
 import { CreditsModal, DifficultyModal, HowToModal, PauseModal, SettingsModal } from './screens/Overlays'
+import { NightOps } from './screens/NightOps'
 import { PhoneGame } from './screens/PhoneGame'
 import { Report } from './screens/Report'
 import { useSettings } from './settings'
 
-type Screen = 'menu' | 'intro' | 'dossier' | 'briefing' | 'play' | 'dayend' | 'report'
+type Screen = 'menu' | 'intro' | 'dossier' | 'briefing' | 'play' | 'dayend' | 'night' | 'report'
 type Overlay = null | 'difficulty' | 'settings' | 'howto' | 'credits' | 'pause'
 
 export default function App() {
@@ -116,6 +117,16 @@ export default function App() {
     return () => window.removeEventListener('keydown', fn)
   })
 
+  // Dev only: open #night to jump straight to Night Ops from the saved run.
+  useEffect(() => {
+    if (!import.meta.env.DEV || location.hash !== '#night') return
+    const s = loadSave()
+    if (!s?.days.length) return
+    setRun(s)
+    setLastDay(s.days[s.days.length - 1])
+    setScreen('night')
+  }, [])
+
   const paused = overlay !== null
 
   return (
@@ -140,6 +151,7 @@ export default function App() {
             <DayBriefing
               dayIdx={run.dayIdx}
               money={run.money}
+              busted={run.busted}
               onStart={() => {
                 sound.play('whoosh')
                 setAttempt((a) => a + 1)
@@ -147,16 +159,27 @@ export default function App() {
               }}
             />
           )}
-          {screen === 'play' && run && <PhoneGame key={attempt} dayIdx={run.dayIdx} difficulty={run.difficulty} money={run.money} paused={paused} onPause={() => openOverlay('pause')} onDayEnd={onDayEnd} />}
+          {screen === 'play' && run && <PhoneGame key={attempt} dayIdx={run.dayIdx} difficulty={run.difficulty} money={run.money} paused={paused} onPause={() => openOverlay('pause')} onDayEnd={onDayEnd} busted={run.busted} />}
           {screen === 'dayend' && run && lastDay && (
             <DayResult
               summary={lastDay}
               last={lastDay.dayIdx >= DAYS.length - 1}
-              onNext={() => setScreen(run.finished ? 'report' : 'briefing')}
+              onNext={() => setScreen(lastDay.broke ? 'report' : 'night')}
               onRetry={() => {
                 if (beforeDay) setRun(beforeDay)
                 setAttempt((a) => a + 1)
                 setScreen('play')
+              }}
+            />
+          )}
+          {screen === 'night' && run && lastDay && (
+            <NightOps
+              run={run}
+              dayIdx={lastDay.dayIdx}
+              onBreach={(id, ok) => setRun((r) => (r ? resolveBreach(r, id, ok) : r))}
+              onDone={() => {
+                setRun((r) => (r ? endNight(r, lastDay.dayIdx) : r))
+                setScreen(run.finished ? 'report' : 'briefing')
               }}
             />
           )}

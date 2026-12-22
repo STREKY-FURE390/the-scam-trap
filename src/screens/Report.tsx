@@ -7,6 +7,7 @@ import { CineButton, rupees } from '../components/ui'
 import { MOMENTS } from '../data/assets'
 import { ACHIEVEMENTS, DIFFICULTIES } from '../data/meta'
 import { DAYS } from '../data/feed'
+import { RINGS } from '../data/rings'
 import { runReport } from '../game/sim'
 import type { RunState } from '../game/types'
 
@@ -55,6 +56,7 @@ export function Report({ run, earned, onReplay, onMenu }: { run: RunState; earne
     ['Clues found', String(sum.flagsFound), 'text-amber'],
     ['Panic taps', String(sum.panicTaps), sum.panicTaps ? 'text-alert' : undefined],
     ['Days survived', `${sum.daysPlayed}/${DAYS.length}`],
+    ['Scam rings taken down', `${sum.ringsBusted}/${RINGS.length}`, sum.ringsBusted ? 'text-safe' : undefined],
   ]
 
   return (
