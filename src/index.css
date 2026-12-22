@@ -1,0 +1,74 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Bebas Neue", Impact, "Arial Narrow", sans-serif;
+  --font-sans: "Inter Variable", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  --color-ink: #07080a;
+  --color-char: #101217;
+  --color-steel: #1b1f27;
+  --color-alert: #ff2e4d;
+  --color-cyan: #36e2ff;
+  --color-safe: #3dffa8;
+  --color-amber: #ffb547;
+}
+
+html { background: var(--color-ink); color: #e9edf2; -webkit-tap-highlight-color: transparent; }
+html.text-large { font-size: 112.5%; }
+html.text-xl { font-size: 125%; }
+body { margin: 0; min-height: 100dvh; overflow-x: hidden; font-family: var(--font-sans); }
+#root { min-height: 100dvh; }
+
+:focus-visible { outline: 2px solid var(--color-cyan); outline-offset: 3px; border-radius: 6px; }
+::selection { background: var(--color-alert); color: white; }
+
+@layer components {
+  .glass {
+    background: linear-gradient(160deg, rgb(255 255 255 / 0.07), rgb(255 255 255 / 0.02));
+    border: 1px solid rgb(255 255 255 / 0.1);
+    box-shadow: 0 20px 60px -20px rgb(0 0 0 / 0.8), inset 0 1px 0 rgb(255 255 255 / 0.06);
+    backdrop-filter: blur(18px) saturate(140%);
+    -webkit-backdrop-filter: blur(18px) saturate(140%);
+  }
+  .glass-strong { background: rgb(12 14 18 / 0.86); border: 1px solid rgb(255 255 255 / 0.1); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); }
+  .label { font-family: var(--font-mono); font-size: 0.68rem; letter-spacing: 0.22em; text-transform: uppercase; color: rgb(233 237 242 / 0.55); }
+  .title-glow { text-shadow: 0 0 30px rgb(255 46 77 / 0.45), 0 0 2px rgb(255 46 77 / 0.6); }
+  .cyan-glow { text-shadow: 0 0 24px rgb(54 226 255 / 0.5); }
+}
+
+/* Film grain */
+.grain::after {
+  content: ""; position: fixed; inset: -50%; pointer-events: none; z-index: 60; opacity: 0.07;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  animation: grain 0.9s steps(6) infinite;
+}
+.vignette { pointer-events: none; position: fixed; inset: 0; z-index: 59; background: radial-gradient(ellipse at center, transparent 45%, rgb(0 0 0 / 0.75) 100%); }
+.scanlines { background: repeating-linear-gradient(to bottom, rgb(255 255 255 / 0.025) 0 1px, transparent 1px 3px); }
+@keyframes grain {
+  0% { transform: translate(0, 0); } 20% { transform: translate(-5%, 3%); } 40% { transform: translate(4%, -6%); }
+  60% { transform: translate(-3%, 7%); } 80% { transform: translate(6%, 2%); } 100% { transform: translate(0, 0); }
+}
+@keyframes pulse-ring { 0% { box-shadow: 0 0 0 0 rgb(255 46 77 / 0.55); } 100% { box-shadow: 0 0 0 22px rgb(255 46 77 / 0); } }
+.pulse-ring { animation: pulse-ring 1.4s ease-out infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.blink { animation: blink 1s steps(1) infinite; }
+@keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+.sweep::before { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.08), transparent); animation: sweep 3.5s ease-in-out infinite; }
+
+.reduce-motion *, .reduce-motion *::before, .reduce-motion *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
+.reduce-motion .grain::after { animation: none; }
+@media (prefers-reduced-motion: reduce) { .grain::after { animation: none; } }
+
+/* Panic shake for the phone. */
+@keyframes shake {
+  0%, 100% { transform: translate(0, 0) rotate(0); }
+  20% { transform: translate(-2px, 1px) rotate(-0.4deg); }
+  40% { transform: translate(2px, -1px) rotate(0.4deg); }
+  60% { transform: translate(-1px, -1px) rotate(-0.2deg); }
+  80% { transform: translate(1px, 2px) rotate(0.3deg); }
+}
+.shake { animation: shake 0.28s linear infinite; }
+@keyframes breathe { 0%, 100% { transform: scale(0.55); } 50% { transform: scale(1); } }
+.breathe-circle { animation: breathe 4s ease-in-out infinite; }
+.no-scrollbar { scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
