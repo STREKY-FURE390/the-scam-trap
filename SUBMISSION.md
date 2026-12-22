@@ -21,7 +21,8 @@ Play on Rookie. Turn on **Open every night** in Settings first, so you can jump 
 ## Checklist
 
 - [x] Fresh public GitHub repo: https://github.com/STREKY-FURE390/the-scam-trap
-- [x] Live link (GitHub Pages, redeploys on every push to main): https://streky-fure390.github.io/the-scam-trap/
+- [x] Live link for Devpost (Vercel): https://the-scam-trap.vercel.app
+- [x] Backup link (GitHub Pages): https://streky-fure390.github.io/the-scam-trap/ (both update on every push to main)
 - [ ] 90-second video
 - [ ] Two sentences above on Devpost
 - [ ] Submit before 6:00 PM IST

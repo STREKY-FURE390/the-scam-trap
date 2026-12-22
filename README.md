@@ -6,7 +6,7 @@ A 3D open-world hacking game that runs in the browser, built for LARPATHON (Dec 
 
 **The game:** you are Arjun, on foot in a city at night, with a phone that can get inside theirs. Over five nights you hunt eight scam rings: cut scam calls before the money moves, pull skimmers off cash machines, tail couriers, chase runners by car, slip past guards and breach hideouts, before the city loses too much.
 
-**Play it:** https://streky-fure390.github.io/the-scam-trap/
+**Play it:** https://the-scam-trap.vercel.app (backup: https://streky-fure390.github.io/the-scam-trap/)
 
 ## How the mechanics map to real life
 
