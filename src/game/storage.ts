@@ -1,6 +1,14 @@
-import type { RunState } from './types'
+import type { WorldState } from '../world/rules'
 
-const KEYS = { save: 'scamtrap.save.v2', settings: 'scamtrap.settings.v1', achievements: 'scamtrap.achievements.v2' }
+/** A night in progress. */
+export interface CitySave {
+  world: WorldState
+  x: number
+  z: number
+  savedAt: number
+}
+
+const KEYS = { save: 'scamtrap.city.v1', settings: 'scamtrap.settings.v1', achievements: 'scamtrap.achievements.v3' }
 
 export interface Settings {
   volume: number
@@ -35,11 +43,11 @@ function write(key: string, value: unknown) {
   }
 }
 
-export const loadSave = (): RunState | null => {
-  const s = read<RunState>(KEYS.save)
-  return s && s.version === 2 && !s.finished ? s : null
+export const loadSave = (): CitySave | null => {
+  const s = read<CitySave>(KEYS.save)
+  return s?.world && !s.world.over ? s : null
 }
-export const writeSave = (s: RunState) => write(KEYS.save, s)
+export const writeSave = (s: CitySave) => write(KEYS.save, s)
 export const clearSave = () => {
   try {
     localStorage.removeItem(KEYS.save)

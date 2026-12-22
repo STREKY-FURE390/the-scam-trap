@@ -107,13 +107,12 @@ export function SettingsModal({ open, onClose, onResetAll }: { open: boolean; on
 
 export function HowToModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const steps = [
-    ['Your phone won’t stop buzzing', 'Messages, calls, payment requests and Amma’s forwards arrive in real time. Each one has a timer.'],
-    ['Sort them', 'Drag a card right (or press →) to trust it and do what it asks. Drag left (or ←) to block and report it. Calls: answer or decline.'],
-    ['Look before you leap', 'Tap a card (or Enter) to read it. Tap suspicious words, or press 1–9, to collect clues. Press V to verify on the official number. It’s safe, but costs seconds.'],
-    ['Watch your panic', 'Scams sitting on screen raise panic. Above 60 the screen blurs, above 80 it shakes, and at 100 your thumb taps the most urgent card for you.'],
-    ['Breathe', 'Hold Space (or the Breathe button) to bring panic down. The phone keeps going while you do.'],
-    ['Night Ops', 'Scams you report with a clue become leads. At night, pick a ring on the city map and breach its server by rotating circuit nodes before time runs out. A ring you take down stops sending scams for the rest of the run.'],
-    ['Live your life', 'Real messages complete your to-dos. Blocking everything fails them. Three days, ₹25,000, one family to protect.'],
+    ['Move', 'WASD to walk, Shift to run, mouse to look. Press E next to a parked car to drive it. Space is the handbrake.'],
+    ['Scan', 'Put the dot on anyone to see who they are and what they are doing.'],
+    ['Cut scam calls', 'A red beam marks a victim on the phone with a scammer. Get close, aim, press F and finish the hack before they pay.'],
+    ['Find the scammers', 'Hack street cameras (F) to mark nearby callers on your map. Clone a caller’s phone to learn which ring they work for.'],
+    ['Take the ring down', 'Enough leads reveal a hideout with a cyan beam. Breach its server and that ring never calls anyone again.'],
+    ['Win the night', 'Take down enough rings before the city loses too much money. If a hack fails you can try again, but victims lose time.'],
   ]
   return (
     <Modal open={open} onClose={onClose} title="How to play">
@@ -128,7 +127,7 @@ export function HowToModal({ open, onClose }: { open: boolean; onClose: () => vo
           </li>
         ))}
       </ol>
-      <p className="mt-4 font-mono text-xs text-white/50">Keys: ←/→ block/trust · ↑/↓ select · Enter open · 1–9 clues · V verify · Space breathe · M mute · Esc pause. Progress saves after each day.</p>
+      <p className="mt-4 font-mono text-xs text-white/50">Keys: WASD move · Shift run · F hack · E car · Tab map · M mute · Esc pause. In a hack: click nodes, or arrows and Space. On a phone, use the on-screen stick and buttons and drag to look. The night saves as you play.</p>
     </Modal>
   )
 }
@@ -140,9 +139,9 @@ export function CreditsModal({ open, onClose }: { open: boolean; onClose: () => 
         <p>
           <b className="font-display text-2xl tracking-wider text-white">The Scam Trap</b>
           <br />
-          A real-time phone survival game about the scams that hit Indian phones every day.
+          An open-world hacking game about the scams that hit Indian phones every day.
         </p>
-        <p>Built with React, TypeScript, Vite, Tailwind CSS, Framer Motion and Lucide icons. All sound is generated live with the Web Audio API.</p>
+        <p>Built with React, TypeScript, Vite, Tailwind CSS, Three.js, GSAP, Framer Motion and Lucide icons. The city, people and cars are generated in code. All sound is generated live with the Web Audio API.</p>
         <p>Cinematic footage: supplied by the project owner.</p>
         <p>Fonts: Bebas Neue, Inter and JetBrains Mono (SIL Open Font License).</p>
         <p className="rounded-lg border border-white/10 bg-black/30 p-3 text-sm">
@@ -190,7 +189,7 @@ export function PauseModal({
         ) : (
           <div className="rounded-xl border border-alert/40 bg-alert/10 p-3">
             <p className="mb-2 flex items-center gap-2 text-sm text-alert">
-              <Skull size={16} /> Restart from Day 1? Current progress will be lost.
+              <Skull size={16} /> Start the night again? Current progress will be lost.
             </p>
             <div className="grid grid-cols-2 gap-2">
               <CineButton
@@ -207,7 +206,7 @@ export function PauseModal({
           </div>
         )}
         <CineButton onClick={onQuit} icon={<Home size={18} />}>
-          Quit to menu (day restarts)
+          Save and quit to menu
         </CineButton>
       </div>
     </Modal>

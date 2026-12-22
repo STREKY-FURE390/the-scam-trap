@@ -4,9 +4,8 @@ import { useEffect, useRef, useState } from 'react'
 import { CinematicVideo } from '../components/CinematicVideo'
 import { CineButton } from '../components/ui'
 import { MOMENTS } from '../data/assets'
-import { ACHIEVEMENTS } from '../data/meta'
-import { DAYS } from '../data/feed'
-import type { RunState } from '../game/types'
+import { ACHIEVEMENTS, DIFFICULTIES } from '../data/meta'
+import type { CitySave } from '../game/storage'
 
 export function MainMenu({
   save,
@@ -17,7 +16,7 @@ export function MainMenu({
   onSettings,
   onCredits,
 }: {
-  save: RunState | null
+  save: CitySave | null
   achievements: string[]
   onStart: () => void
   onContinue: () => void
@@ -38,7 +37,7 @@ export function MainMenu({
       <div className="absolute inset-0 bg-gradient-to-r from-black via-black/70 to-transparent" />
       <div className="relative z-10 flex min-h-dvh flex-col justify-center px-6 py-10 sm:px-14 lg:px-24">
         <motion.p initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.3 }} className="label !text-alert">
-          A real-time phone survival + hacking game
+          An open-world hacking game
         </motion.p>
         <motion.h1
           initial={{ opacity: 0, y: 30, filter: 'blur(12px)' }}
@@ -69,7 +68,7 @@ export function MainMenu({
           </CineButton>
           {save && (
             <p className="-mt-1 text-center font-mono text-xs text-white/50">
-              Day {save.dayIdx + 1}/{DAYS.length} · ₹{save.money.toLocaleString('en-IN')} · saved {new Date(save.savedAt).toLocaleString()}
+              {DIFFICULTIES[save.world.difficulty].label} · {save.world.busted.length} rings offline · {new Date(save.savedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
             </p>
           )}
           <div className="grid grid-cols-3 gap-2">

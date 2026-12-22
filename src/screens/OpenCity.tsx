@@ -1,0 +1,488 @@
+import { AnimatePresence, motion } from 'framer-motion'
+import { Car, Crosshair, Map as MapIcon, Navigation2, Pause, PhoneOff, Volume2, VolumeX, Zap } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { sound } from '../audio/sound'
+import { BreachPuzzle } from '../components/BreachPuzzle'
+import { IconButton, rupees } from '../components/ui'
+import { RINGS } from '../data/rings'
+import { writeSave, type CitySave } from '../game/storage'
+import type { Difficulty } from '../game/types'
+import { useSettings } from '../settings'
+import { HALF } from '../world/city'
+import { CityGame, type Hud, type Target } from '../world/engine'
+import { CITY_DIFF, type CityEvent, type WorldState } from '../world/rules'
+
+const TONE = { alert: 'text-alert', cyan: 'text-cyan', safe: 'text-safe', amber: 'text-amber', plain: 'text-white/60' }
+const EDGE = { alert: 'border-alert/70', cyan: 'border-cyan/70', safe: 'border-safe/60', amber: 'border-amber/70', plain: 'border-white/20' }
+const TOUCH = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
+
+const HACKS = {
+  victim: { title: 'Cut the call', hint: 'Rotate the nodes to run a signal from you (left) to the scammer’s line (right).' },
+  caller: { title: 'Clone the phone', hint: 'Rotate the nodes to run a signal from you (left) to their phone (right).' },
+  hideout: { title: 'Breach the server', hint: 'Rotate the nodes to run a signal from you (left) to their server (right).' },
+}
+
+export default function OpenCity({
+  difficulty,
+  resume,
+  paused,
+  onPause,
+  onProgress,
+  onEnd,
+}: {
+  difficulty: Difficulty
+  resume: CitySave | null
+  paused: boolean
+  onPause: () => void
+  onProgress: (w: WorldState) => void
+  onEnd: (w: WorldState) => void
+}) {
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const mini = useRef<HTMLCanvasElement>(null)
+  const game = useRef<CityGame | null>(null)
+  const [hud, setHud] = useState<Hud | null>(null)
+  const [hack, setHack] = useState<Target | null>(null)
+  const [bigMap, setBigMap] = useState(false)
+  const [locked, setLocked] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const [toasts, setToasts] = useState<CityEvent[]>([])
+  const { settings, update, reduced } = useSettings()
+  const frozen = paused || !!hack || bigMap
+
+  // Refs so the long-lived listeners always see current values.
+  const live = useRef({ frozen, hack, paused, bigMap, onPause, onProgress, onEnd })
+  live.current = { frozen, hack, paused, bigMap, onPause, onProgress, onEnd }
+
+  useEffect(() => {
+    const cv = canvas.current!
+    let g: CityGame
+    let lastSave = 0
+    let lastEvent = resume?.world.events.at(-1)?.id ?? 0
+    let ended = false
+    const timers: number[] = []
+    try {
+      g = new CityGame(
+        cv,
+        difficulty,
+        (h) => {
+          setHud(h)
+          const fresh = h.world.events.filter((e) => e.id > lastEvent)
+          if (fresh.length) {
+            lastEvent = fresh[fresh.length - 1].id
+            setToasts((t) => [...t, ...fresh].slice(TOUCH ? -1 : -3))
+            fresh.forEach((e) => {
+              sound.play(e.tone === 'good' ? 'success' : e.tone === 'bad' ? 'fail' : 'notify')
+              timers.push(window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== e.id)), 6500))
+            })
+            live.current.onProgress(h.world)
+          }
+          if (h.world.over) {
+            if (ended) return
+            ended = true
+            timers.push(window.setTimeout(() => live.current.onEnd(h.world), 2600))
+          } else if (fresh.length || h.world.t - lastSave > 5) {
+            lastSave = h.world.t
+            writeSave(g.snapshot())
+          }
+        },
+        { reducedMotion: reduced, resume: resume ?? undefined },
+      )
+    } catch {
+      setFailed(true)
+      return
+    }
+    game.current = g
+    if (import.meta.env.DEV) (window as unknown as { __city: CityGame }).__city = g
+    g.pushHud()
+    const onResize = () => g.resize()
+    window.addEventListener('resize', onResize)
+    return () => {
+      timers.forEach(clearTimeout)
+      window.removeEventListener('resize', onResize)
+      if (document.pointerLockElement === cv) document.exitPointerLock()
+      g.dispose()
+      game.current = null
+    }
+    // The city is built once per mount; App remounts it for a new night.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    const g = game.current
+    if (!g) return
+    g.paused = frozen
+    if (frozen) {
+      if (!g.world.over) writeSave(g.snapshot())
+      g.releaseKeys()
+      if (document.pointerLockElement) document.exitPointerLock()
+    }
+  }, [frozen])
+
+  const lock = () => {
+    if (TOUCH || live.current.frozen) return
+    // Browsers refuse a re-lock right after Esc; dragging still looks around.
+    try {
+      const p = canvas.current?.requestPointerLock() as unknown as Promise<void> | undefined
+      p?.catch?.(() => {})
+    } catch {
+      /* not supported */
+    }
+  }
+
+  const interact = useCallback(() => {
+    const g = game.current
+    const t = g?.getTarget()
+    if (!g || !t?.action || live.current.frozen || g.world.over) return
+    if (t.kind === 'camera') {
+      sound.play('clue')
+      g.tapCamera(t)
+      return
+    }
+    sound.play('warning')
+    setHack(t)
+  }, [])
+
+  const car = useCallback(() => {
+    const g = game.current
+    if (!g || live.current.frozen) return
+    sound.play('whoosh')
+    g.toggleCar()
+    g.pushHud()
+  }, [])
+
+  // Keyboard and mouse.
+  useEffect(() => {
+    const down = (e: KeyboardEvent) => {
+      const { hack, paused, frozen, bigMap } = live.current
+      if (hack || paused) return
+      if (e.code === 'Tab') {
+        e.preventDefault()
+        if (!e.repeat) setBigMap((b) => !b)
+        return
+      }
+      if (e.code === 'Escape') {
+        if (bigMap) setBigMap(false)
+        else live.current.onPause()
+        return
+      }
+      if (frozen) return
+      if (/^(Arrow|Space)/.test(e.code)) e.preventDefault()
+      if (game.current?.sweeping && !e.repeat) game.current.skipSweep()
+      if (e.code === 'KeyF' && !e.repeat) interact()
+      else if (e.code === 'KeyE' && !e.repeat) car()
+      else game.current?.key(e.code, true)
+    }
+    const up = (e: KeyboardEvent) => game.current?.key(e.code, false)
+    const move = (e: MouseEvent) => {
+      if (live.current.frozen) return
+      if (document.pointerLockElement === canvas.current) game.current?.look(e.movementX, e.movementY)
+    }
+    const lockChange = () => {
+      const on = document.pointerLockElement === canvas.current
+      setLocked(on)
+      // Esc releases the mouse: treat that as pause.
+      if (!on && !live.current.frozen && !game.current?.world.over) live.current.onPause()
+    }
+    const away = () => {
+      game.current?.releaseKeys()
+      if (document.hidden && !live.current.frozen) live.current.onPause()
+    }
+    window.addEventListener('keydown', down)
+    window.addEventListener('keyup', up)
+    window.addEventListener('mousemove', move)
+    window.addEventListener('blur', away)
+    document.addEventListener('visibilitychange', away)
+    document.addEventListener('pointerlockchange', lockChange)
+    return () => {
+      window.removeEventListener('keydown', down)
+      window.removeEventListener('keyup', up)
+      window.removeEventListener('mousemove', move)
+      window.removeEventListener('blur', away)
+      document.removeEventListener('visibilitychange', away)
+      document.removeEventListener('pointerlockchange', lockChange)
+    }
+  }, [interact, car])
+
+  // Drag to look: touch screens, and desktops where the mouse is not captured.
+  const drag = useRef<{ id: number; x: number; y: number } | null>(null)
+  const dragMove = (e: React.PointerEvent) => {
+    const d = drag.current
+    if (!d || d.id !== e.pointerId || document.pointerLockElement) return
+    const k = TOUCH ? 2.2 : 1.4
+    game.current?.look((e.clientX - d.x) * k, (e.clientY - d.y) * k)
+    drag.current = { id: d.id, x: e.clientX, y: e.clientY }
+  }
+
+  useEffect(() => {
+    const ctx = mini.current?.getContext('2d')
+    if (ctx && hud) game.current?.drawMap(ctx, 360, 75)
+  }, [hud])
+
+  if (failed)
+    return (
+      <main className="grid min-h-dvh place-items-center p-6 text-center">
+        <div className="glass max-w-md rounded-2xl p-6">
+          <h1 className="font-display text-3xl">3D graphics are unavailable</h1>
+          <p className="mt-2 text-white/70">This game needs WebGL. Turn on hardware acceleration in your browser settings, or try another browser, then reload.</p>
+        </div>
+      </main>
+    )
+
+  const D = CITY_DIFF[difficulty]
+  const w = hud?.world
+  const target = hud?.target
+  const open = w ? RINGS.filter((r) => w.revealedHideouts.includes(r.id) && !w.busted.includes(r.id)) : []
+  const objective = !w
+    ? ''
+    : hud.victims.length
+      ? 'Someone is being scammed. Follow the red beam and cut the call.'
+      : open.length
+        ? `Go to the cyan beam and breach ${open[0].name}.`
+        : 'Find scam callers. Hack street cameras to spot them, then clone their phones.'
+
+  return (
+    <main className="relative h-dvh select-none overflow-hidden bg-[#0a0f1c]" aria-label="Open city">
+      <canvas
+        ref={canvas}
+        className="absolute inset-0 h-full w-full touch-none"
+        onClick={lock}
+        onPointerDown={(e) => {
+          drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY }
+          game.current?.skipSweep()
+        }}
+        onPointerMove={dragMove}
+        onPointerUp={() => (drag.current = null)}
+        onPointerCancel={() => (drag.current = null)}
+      />
+
+      {hud && w && (
+        <div className="pointer-events-none absolute inset-0 z-10 p-3 sm:p-5">
+          {/* Objective and live calls */}
+          <div className="absolute left-3 top-3 w-[min(20rem,calc(100vw-12.5rem))] [@media(max-height:500px)]:w-56 sm:left-5 sm:top-5">
+            <div className="glass-strong rounded-xl p-3">
+              <p className="label !text-cyan">
+                Rings offline {w.busted.length}/{D.goal}
+              </p>
+              <p className={`mt-1 text-sm leading-snug ${hud.victims.length ? '[@media(max-height:500px)]:hidden' : ''}`}>{objective}</p>
+              {Object.keys(w.leads).length > 0 && D.leadsNeeded > 1 && (
+                <p className="mt-2 font-mono text-[11px] text-white/60">
+                  {RINGS.filter((r) => w.leads[r.id] && !w.revealedHideouts.includes(r.id) && !w.busted.includes(r.id))
+                    .map((r) => `${r.codename} ${w.leads[r.id]}/${D.leadsNeeded} leads`)
+                    .join(' · ')}
+                </p>
+              )}
+            </div>
+            <AnimatePresence>
+              {hud.victims.map((v) => (
+                <motion.div key={v.id} initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }} className="mt-2 rounded-xl border border-alert/50 bg-[#1a0a10]/90 p-2.5">
+                  <div className="flex items-center gap-2 text-sm">
+                    <Navigation2 size={18} className="shrink-0 fill-alert text-alert" style={{ transform: `rotate(${v.bearing}deg)` }} />
+                    <b className="flex-1 truncate">{v.name}</b>
+                    <span className="font-mono text-xs">{Math.round(v.dist)} m</span>
+                  </div>
+                  <div className="mt-1 flex justify-between font-mono text-[11px] text-white/70">
+                    <span>{rupees(v.amount)} at risk</span>
+                    <span className={v.left < 12 ? 'text-alert' : ''}>{Math.ceil(v.left)}s</span>
+                  </div>
+                  <div className="mt-1 h-1 overflow-hidden rounded bg-white/15">
+                    <div className="h-full bg-alert" style={{ width: `${(v.left / v.total) * 100}%` }} />
+                  </div>
+                </motion.div>
+              ))}
+            </AnimatePresence>
+          </div>
+
+          {/* City losses and buttons */}
+          <div className="absolute right-3 top-3 flex flex-col items-end gap-2 sm:right-5 sm:top-5">
+            <div className="pointer-events-auto flex gap-1.5">
+              <IconButton label="Open map" onClick={() => setBigMap(true)}>
+                <MapIcon size={18} />
+              </IconButton>
+              <IconButton label={settings.muted ? 'Unmute' : 'Mute'} onClick={() => update({ muted: !settings.muted })}>
+                {settings.muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
+              </IconButton>
+              <IconButton label="Pause" onClick={onPause}>
+                <Pause size={18} />
+              </IconButton>
+            </div>
+            <div className="glass-strong w-40 rounded-xl p-2.5 sm:w-56">
+              <div className="flex justify-between gap-2 text-xs">
+                <span className="text-white/65">City losses</span>
+                <span className="font-mono text-alert">{rupees(w.stolen)}</span>
+              </div>
+              <div className="mt-1.5 h-1.5 overflow-hidden rounded bg-white/15" role="meter" aria-label="City losses" aria-valuemin={0} aria-valuemax={D.lossLimit} aria-valuenow={w.stolen}>
+                <div className="h-full bg-alert transition-[width]" style={{ width: `${Math.min(100, (w.stolen / D.lossLimit) * 100)}%` }} />
+              </div>
+              <div className="mt-1 flex justify-between gap-2 text-xs">
+                <span className="text-white/65">Saved</span>
+                <span className="font-mono text-safe">{rupees(w.saved)}</span>
+              </div>
+            </div>
+            <div className="flex w-[min(20rem,46vw)] flex-col items-end gap-2 [@media(max-height:500px)]:hidden" aria-live="polite">
+              <AnimatePresence>
+                {toasts.map((e) => (
+                  <motion.div key={e.id} layout initial={{ opacity: 0, x: 30 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }} className={`w-full rounded-xl border bg-[#0c0e12]/90 p-2.5 text-sm ${e.tone === 'good' ? 'border-safe/50' : e.tone === 'bad' ? 'border-alert/60' : 'border-amber/50'}`}>
+                    <b className={e.tone === 'good' ? 'text-safe' : e.tone === 'bad' ? 'text-alert' : 'text-amber'}>{e.title}</b>
+                    {e.body && <p className="mt-0.5 hidden text-xs leading-snug text-white/75 sm:block">{e.body}</p>}
+                  </motion.div>
+                ))}
+              </AnimatePresence>
+            </div>
+          </div>
+
+          {/* Aim dot */}
+          {!hud.driving && <div className={`absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full ${target?.action ? 'bg-cyan shadow-[0_0_10px_#36e2ff]' : 'bg-white/80'}`} />}
+
+          {/* Scan card */}
+          {target && !frozen && (
+            <div
+              className={`absolute rounded-xl border bg-[#0c0e12]/90 p-3 ${TOUCH ? 'w-52' : 'w-60'} ${EDGE[target.tone]}`}
+              // On touch the card docks above the action button, clear of the thumbs.
+              style={
+                TOUCH
+                  ? { right: '1.25rem', bottom: hud.nearCar || hud.driving ? '11.25rem' : '6.5rem' }
+                  : { left: `clamp(0.75rem, ${target.sx * 100}% + 1.5rem, 100% - ${toasts.length ? 'max(15.75rem, 15.75rem + min(20rem, 46vw))' : '15.75rem'})`, top: `clamp(11rem, ${target.sy * 100}% - 2rem, 100% - 15rem)` }
+              }
+            >
+              <div className="flex items-baseline justify-between gap-2">
+                <b className="truncate">{target.title}</b>
+                <span className="font-mono text-[11px] text-white/50">{Math.round(target.dist)} m</span>
+              </div>
+              <p className="text-xs text-white/60">{target.sub}</p>
+              <p className="mt-1 text-xs leading-snug text-white/80">{target.fact}</p>
+              <p className={`mt-1.5 text-xs font-semibold ${TONE[target.tone]}`}>{target.status}</p>
+              {target.action && !TOUCH && (
+                <p className="mt-2 flex items-center gap-2 text-sm">
+                  <kbd className="rounded bg-white px-1.5 font-mono font-bold text-black">F</kbd> {target.action}
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Minimap */}
+          <canvas ref={mini} width={360} height={360} className={`absolute left-3 rounded-full border-2 border-white/20 sm:left-5 ${TOUCH ? 'bottom-44 h-28 w-28 [@media(max-height:500px)]:bottom-5 [@media(max-height:500px)]:left-44' : 'bottom-5 h-44 w-44'}`} aria-label="Minimap" />
+
+          {/* Bottom prompts */}
+          <div className="absolute bottom-5 left-1/2 flex -translate-x-1/2 flex-col items-center gap-2 text-center">
+            {hud.driving && (
+              <p className="font-display text-5xl leading-none tracking-wide">
+                {hud.kmh} <span className="text-xl text-white/60">km/h</span>
+              </p>
+            )}
+            {!TOUCH && (hud.nearCar || hud.driving) && (
+              <p className="glass-strong flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm">
+                <kbd className="rounded bg-white px-1.5 font-mono font-bold text-black">E</kbd> {hud.driving ? 'Get out' : 'Drive this car'}
+              </p>
+            )}
+            {!TOUCH && !locked && !frozen && w.t < 1e9 && <p className="rounded-lg bg-black/60 px-3 py-1 text-xs text-white/80">Click the city to look around with the mouse</p>}
+          </div>
+          {!TOUCH && (
+            <p className="absolute bottom-5 right-5 hidden max-w-60 text-right font-mono text-[11px] leading-relaxed text-white/60 md:block">
+              WASD move · Shift run · Mouse look
+              <br />F hack · E car · Tab map · Esc pause
+            </p>
+          )}
+          {TOUCH && <TouchPad game={game} action={target?.action ?? null} nearCar={hud.nearCar} driving={hud.driving} onHack={interact} onCar={car} />}
+        </div>
+      )}
+
+      {w?.over && (
+        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="absolute inset-0 z-30 grid place-items-center bg-black/60" role="status">
+          <p className={`font-display text-6xl tracking-wide sm:text-8xl ${w.over === 'win' ? 'text-safe' : 'text-alert'}`}>{w.over === 'win' ? 'Rings offline' : 'Too much lost'}</p>
+        </motion.div>
+      )}
+      {bigMap && <BigMap game={game} onClose={() => setBigMap(false)} />}
+      <AnimatePresence>
+        {hack && hack.kind !== 'citizen' && hack.kind !== 'camera' && !paused && (
+          <BreachPuzzle
+            key={hack.key}
+            label={RINGS.find((r) => r.id === hack.ringId && (hack.kind === 'hideout'))?.codename ?? hack.title}
+            {...HACKS[hack.kind]}
+            {...(hack.kind === 'hideout' ? D.breach : D.quick)}
+            onResult={(ok) => {
+              game.current?.finishHack(hack, ok)
+              setHack(null)
+            }}
+          />
+        )}
+      </AnimatePresence>
+    </main>
+  )
+}
+
+function BigMap({ game, onClose }: { game: React.RefObject<CityGame | null>; onClose: () => void }) {
+  const ref = useRef<HTMLCanvasElement>(null)
+  useEffect(() => {
+    const ctx = ref.current?.getContext('2d')
+    if (ctx) game.current?.drawMap(ctx, 1100, HALF, true)
+  }, [game])
+  const legend = [
+    ['#ffffff', 'You and cars'],
+    ['#ff2e4d', 'Scam call now'],
+    ['#36e2ff', 'Hideout'],
+    ['#ffb547', 'Scam caller'],
+    ['#7b8aa8', 'Street camera'],
+  ]
+  return (
+    <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/85 p-4" role="dialog" aria-label="City map" onClick={onClose}>
+      <canvas ref={ref} width={1100} height={1100} className="aspect-square max-h-[78dvh] w-auto max-w-full rounded-2xl border border-white/20" />
+      <ul className="flex flex-wrap justify-center gap-x-4 gap-y-1 text-sm">
+        {legend.map(([c, t]) => (
+          <li key={t} className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-full" style={{ background: c }} /> {t}
+          </li>
+        ))}
+      </ul>
+      <p className="text-xs text-white/60">{TOUCH ? 'Tap to close' : 'Tab or click to close'}</p>
+    </div>
+  )
+}
+
+function TouchPad({ game, action, nearCar, driving, onHack, onCar }: { game: React.RefObject<CityGame | null>; action: string | null; nearCar: boolean; driving: boolean; onHack: () => void; onCar: () => void }) {
+  const base = useRef<HTMLDivElement>(null)
+  const [knob, setKnob] = useState({ x: 0, y: 0 })
+  const set = (e: React.PointerEvent) => {
+    const r = base.current!.getBoundingClientRect()
+    let x = (e.clientX - r.left - r.width / 2) / (r.width / 2)
+    let y = (e.clientY - r.top - r.height / 2) / (r.height / 2)
+    const l = Math.hypot(x, y)
+    if (l > 1) {
+      x /= l
+      y /= l
+    }
+    setKnob({ x, y })
+    game.current?.setStick(x, -y)
+  }
+  const stop = () => {
+    setKnob({ x: 0, y: 0 })
+    game.current?.setStick(0, 0)
+  }
+  return (
+    <>
+      <div
+        ref={base}
+        className="pointer-events-auto absolute bottom-5 left-5 h-32 w-32 touch-none rounded-full border-2 border-white/25 bg-black/40"
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture(e.pointerId)
+          set(e)
+        }}
+        onPointerMove={(e) => e.currentTarget.hasPointerCapture(e.pointerId) && set(e)}
+        onPointerUp={stop}
+        onPointerCancel={stop}
+        aria-label="Move"
+      >
+        <div className="absolute left-1/2 top-1/2 h-14 w-14 rounded-full bg-white/70" style={{ transform: `translate(calc(-50% + ${knob.x * 36}px), calc(-50% + ${knob.y * 36}px))` }} />
+      </div>
+      <div className="pointer-events-auto absolute bottom-6 right-5 flex flex-col items-end gap-3">
+        {(nearCar || driving) && (
+          <button type="button" onClick={onCar} className="flex h-14 items-center gap-2 rounded-full bg-white px-5 font-semibold text-black">
+            <Car size={20} /> {driving ? 'Get out' : 'Drive'}
+          </button>
+        )}
+        <button type="button" onClick={onHack} disabled={!action} className="flex h-16 items-center gap-2 rounded-full bg-cyan px-6 font-semibold text-black disabled:bg-white/20 disabled:text-white/60">
+          {action === 'Cut the call' ? <PhoneOff size={20} /> : action ? <Zap size={20} /> : <Crosshair size={20} />} {action ?? 'Aim at someone'}
+        </button>
+      </div>
+    </>
+  )
+}

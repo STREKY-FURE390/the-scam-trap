@@ -149,10 +149,10 @@ export interface Toast {
   tone: 'cyan' | 'alert' | 'safe' | 'amber'
   icon?: ReactNode
 }
-export function Toasts({ toasts }: { toasts: Toast[] }) {
+export function Toasts({ toasts, bottom }: { toasts: Toast[]; bottom?: boolean }) {
   const color = { cyan: 'border-cyan/50 text-cyan', alert: 'border-alert/60 text-alert', safe: 'border-safe/50 text-safe', amber: 'border-amber/60 text-amber' }
   return (
-    <div className="pointer-events-none fixed right-3 top-20 z-[70] flex w-[min(92vw,340px)] flex-col gap-2 sm:right-5" role="status" aria-live="polite">
+    <div className={bottom ? "pointer-events-none fixed bottom-64 right-3 z-[90] flex w-[min(88vw,20rem)] flex-col gap-2 sm:bottom-20 sm:right-5" : "pointer-events-none fixed right-3 top-20 z-[70] flex w-[min(92vw,340px)] flex-col gap-2 sm:right-5"} role="status" aria-live="polite">
       <AnimatePresence>
         {toasts.map((t) => (
           <motion.div
