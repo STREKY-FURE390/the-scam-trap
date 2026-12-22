@@ -72,3 +72,8 @@ body { margin: 0; min-height: 100dvh; overflow-x: hidden; font-family: var(--fon
 .breathe-circle { animation: breathe 4s ease-in-out infinite; }
 .no-scrollbar { scrollbar-width: none; }
 .no-scrollbar::-webkit-scrollbar { display: none; }
+
+@keyframes slide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
+}

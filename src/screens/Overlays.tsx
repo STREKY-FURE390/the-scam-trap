@@ -60,6 +60,16 @@ export function SettingsModal({ open, onClose, onResetAll }: { open: boolean; on
           </select>
         </div>
         <div className="rounded-xl border border-white/10 bg-black/30 p-3.5">
+          <label htmlFor="graphics" className="font-semibold">
+            Graphics
+          </label>
+          <select id="graphics" value={settings.graphics} onChange={(e) => update({ graphics: e.target.value as Settings['graphics'] })} className="mt-2 w-full rounded-lg border border-white/15 bg-char p-2.5">
+            <option value="auto">Auto: match this computer</option>
+            <option value="high">High: wet reflections, shadows, glow</option>
+            <option value="low">Low: fastest</option>
+          </select>
+        </div>
+        <div className="rounded-xl border border-white/10 bg-black/30 p-3.5">
           <span className="font-semibold">Text size</span>
           <div className="mt-2 grid grid-cols-3 gap-2" role="radiogroup" aria-label="Text size">
             {(['normal', 'large', 'xl'] as const).map((s) => (

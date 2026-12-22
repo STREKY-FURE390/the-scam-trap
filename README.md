@@ -56,13 +56,16 @@ npm test           # rules, city layout and puzzle tests
 | Rules: victims, leads, rings, win and lose (pure functions) | `src/world/rules.ts` |
 | City layout: blocks, roads, cameras, hideouts, people | `src/world/city.ts` |
 | 3D engine: rendering, walking, driving, camera, crowd, traffic | `src/world/engine.ts` |
+| Buildings, streets, wet-road reflections, trees, signs | `src/world/scenery.ts` |
+| People: faces, clothes, walking and phone poses | `src/world/head.ts`, `src/world/figure.ts` |
+| Cars and auto-rickshaws | `src/world/cars.ts` |
 | In-game screen: HUD, map, controls, touch pad | `src/screens/OpenCity.tsx` |
 | Hacking puzzle | `src/game/circuit.ts`, `src/components/BreachPuzzle.tsx` |
 | Scam rings | `src/data/rings.ts` |
 | Tests | `src/world/world.test.ts`, `src/game/circuit.test.ts` |
 | Sound (Web Audio, no files) | `src/audio/sound.ts` |
 
-Built with React, TypeScript, Vite, Tailwind, Three.js, GSAP, Framer Motion and Lucide. No backend. The city and characters are generated in code, with no 3D model files.
+Built with React, TypeScript, Vite, Tailwind, Three.js, GSAP, Framer Motion and Lucide. No backend. The city and characters are generated in code, with no 3D model files. If it runs slowly, set Graphics to Low in Settings; Auto adjusts itself.
 
 ## Safety
 

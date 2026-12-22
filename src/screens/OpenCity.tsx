@@ -49,6 +49,8 @@ export default function OpenCity({
   const { settings, update, reduced } = useSettings()
   const frozen = paused || !!hack || bigMap
 
+  const [ready, setReady] = useState(false)
+
   // Refs so the long-lived listeners always see current values.
   const live = useRef({ frozen, hack, paused, bigMap, onPause, onProgress, onEnd })
   live.current = { frozen, hack, paused, bigMap, onPause, onProgress, onEnd }
@@ -85,7 +87,7 @@ export default function OpenCity({
             writeSave(g.snapshot())
           }
         },
-        { reducedMotion: reduced, resume: resume ?? undefined },
+        { reducedMotion: reduced, quality: settings.graphics, resume: resume ?? undefined, onReady: () => setReady(true) },
       )
     } catch {
       setFailed(true)
@@ -117,6 +119,13 @@ export default function OpenCity({
       if (document.pointerLockElement) document.exitPointerLock()
     }
   }, [frozen])
+
+  const applied = useRef(settings.graphics)
+  useEffect(() => {
+    if (applied.current === settings.graphics) return
+    applied.current = settings.graphics
+    game.current?.setQuality(settings.graphics)
+  }, [settings.graphics])
 
   const lock = () => {
     if (TOUCH || live.current.frozen) return
@@ -255,6 +264,21 @@ export default function OpenCity({
         onPointerCancel={() => (drag.current = null)}
       />
 
+      {/* Covers the canvas while the city's shaders compile */}
+      <div className={`absolute inset-0 z-[60] grid place-items-center bg-[#070a12] transition-opacity duration-700 ${ready ? 'pointer-events-none opacity-0' : ''}`} aria-hidden={ready}>
+        {!ready && (
+          <div role="status" className="w-64 text-center">
+            <p className="font-display text-3xl">Entering the city</p>
+            <div className="mt-4 h-1 overflow-hidden rounded bg-white/10">
+              <div className="h-full w-1/3 animate-[slide_1.1s_ease-in-out_infinite] rounded bg-cyan" />
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Lens shading */}
+      <div className="pointer-events-none absolute inset-0 z-[5]" style={{ background: 'radial-gradient(ellipse at center, transparent 55%, rgba(4,6,14,0.5) 100%)' }} aria-hidden />
+
       {hud && w && (
         <div className="pointer-events-none absolute inset-0 z-10 p-3 sm:p-5">
           {/* Objective and live calls */}
@@ -276,6 +300,7 @@ export default function OpenCity({
               {hud.victims.map((v) => (
                 <motion.div key={v.id} initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }} className="mt-2 rounded-xl border border-alert/50 bg-[#1a0a10]/90 p-2.5">
                   <div className="flex items-center gap-2 text-sm">
+                    {v.face && <img src={v.face} alt="" className="-my-0.5 h-8 w-8 shrink-0 rounded-md border border-alert/60 object-cover" />}
                     <Navigation2 size={18} className="shrink-0 fill-alert text-alert" style={{ transform: `rotate(${v.bearing}deg)` }} />
                     <b className="flex-1 truncate">{v.name}</b>
                     <span className="font-mono text-xs">{Math.round(v.dist)} m</span>
@@ -341,15 +366,25 @@ export default function OpenCity({
               style={
                 TOUCH
                   ? { right: '1.25rem', bottom: hud.nearCar || hud.driving ? '11.25rem' : '6.5rem' }
-                  : { left: `clamp(0.75rem, ${target.sx * 100}% + 1.5rem, 100% - ${toasts.length ? 'max(15.75rem, 15.75rem + min(20rem, 46vw))' : '15.75rem'})`, top: `clamp(11rem, ${target.sy * 100}% - 2rem, 100% - 15rem)` }
+                  : { left: `clamp(0.75rem, ${target.sx * 100}% + 1.5rem + ${target.kind === 'camera' || target.kind === 'hideout' ? 0 : Math.round(420 / (target.dist + 3)) / 10}vh, 100% - 15.75rem)`, top: `clamp(min(${11 + toasts.length * 6}rem, 100% - 16rem), ${target.sy * 100}% - 2rem, 100% - 15rem)` }
               }
             >
-              <div className="flex items-baseline justify-between gap-2">
-                <b className="truncate">{target.title}</b>
-                <span className="font-mono text-[11px] text-white/50">{Math.round(target.dist)} m</span>
+              <div className="flex gap-2.5">
+                {target.face && (
+                  <div className="relative h-16 w-16 shrink-0 [@media(max-height:500px)]:h-11 [@media(max-height:500px)]:w-11 overflow-hidden rounded-lg border border-white/25">
+                    <img src={target.face} alt="" className="h-full w-full object-cover" />
+                    <span className={`absolute inset-1 border-x border-current opacity-50 ${TONE[target.tone]}`} aria-hidden />
+                  </div>
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <b className={target.face ? 'leading-tight' : 'truncate'}>{target.title}</b>
+                    <span className="whitespace-nowrap font-mono text-[11px] text-white/50">{Math.round(target.dist)} m</span>
+                  </div>
+                  <p className="text-xs text-white/60">{target.sub}</p>
+                </div>
               </div>
-              <p className="text-xs text-white/60">{target.sub}</p>
-              <p className="mt-1 text-xs leading-snug text-white/80">{target.fact}</p>
+              <p className={`mt-1 text-xs leading-snug text-white/80 ${TOUCH ? '[@media(max-height:500px)]:hidden' : ''}`}>{target.fact}</p>
               <p className={`mt-1.5 text-xs font-semibold ${TONE[target.tone]}`}>{target.status}</p>
               {target.action && !TOUCH && (
                 <p className="mt-2 flex items-center gap-2 text-sm">
@@ -360,7 +395,7 @@ export default function OpenCity({
           )}
 
           {/* Minimap */}
-          <canvas ref={mini} width={360} height={360} className={`absolute left-3 rounded-full border-2 border-white/20 sm:left-5 ${TOUCH ? 'bottom-44 h-28 w-28 [@media(max-height:500px)]:bottom-5 [@media(max-height:500px)]:left-44' : 'bottom-5 h-44 w-44'}`} aria-label="Minimap" />
+          <canvas ref={mini} width={360} height={360} className={`absolute left-3 rounded-full border-2 border-white/20 sm:left-5 ${TOUCH ? 'bottom-44 h-28 w-28 [@media(max-height:500px)]:bottom-5 [@media(max-height:500px)]:left-44' : 'bottom-5 h-44 w-44 [@media(max-height:560px)]:h-28 [@media(max-height:560px)]:w-28'}`} aria-label="Minimap" />
 
           {/* Bottom prompts */}
           <div className="absolute bottom-5 left-1/2 flex -translate-x-1/2 flex-col items-center gap-2 text-center">
@@ -374,7 +409,7 @@ export default function OpenCity({
                 <kbd className="rounded bg-white px-1.5 font-mono font-bold text-black">E</kbd> {hud.driving ? 'Get out' : 'Drive this car'}
               </p>
             )}
-            {!TOUCH && !locked && !frozen && w.t < 1e9 && <p className="rounded-lg bg-black/60 px-3 py-1 text-xs text-white/80">Click the city to look around with the mouse</p>}
+            {!TOUCH && !locked && !frozen && <p className="rounded-lg bg-black/60 px-3 py-1 text-xs text-white/80">Click the city to look around with the mouse</p>}
           </div>
           {!TOUCH && (
             <p className="absolute bottom-5 right-5 hidden max-w-60 text-right font-mono text-[11px] leading-relaxed text-white/60 md:block">

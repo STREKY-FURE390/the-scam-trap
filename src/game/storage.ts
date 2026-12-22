@@ -17,6 +17,7 @@ export interface Settings {
   captions: boolean
   reducedMotion: 'system' | 'on' | 'off'
   textSize: 'normal' | 'large' | 'xl'
+  graphics: 'auto' | 'high' | 'low'
 }
 export const DEFAULT_SETTINGS: Settings = {
   volume: 0.7,
@@ -25,6 +26,7 @@ export const DEFAULT_SETTINGS: Settings = {
   captions: true,
   reducedMotion: 'system',
   textSize: 'normal',
+  graphics: 'auto',
 }
 
 function read<T>(key: string): T | null {

@@ -5,9 +5,17 @@
  */
 import gsap from 'gsap'
 import * as THREE from 'three'
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
 import { RINGS } from '../data/rings'
 import type { Difficulty } from '../game/types'
 import { BLOCK, GRID, HALF, ROAD, SIZE, blockMin, collide, makeCity, rng, roadCenter, type City, type Person } from './city'
+import { driveWheels, makeCar, type CarKind, type CarMesh } from './cars'
+import { animate, lookOf, makeFigure, PLAYER_LOOK, setDetail, type Figure } from './figure'
+import { canvasTexture, smooth } from './geo'
+import { FOG, buildScenery, type Post, type Scenery } from './scenery'
 import { CITY_DIFF, breachHideout, hackCaller, hackCamera, newWorld, resolveVictim, tickWorld, type WorldState } from './rules'
 
 export type TargetKind = 'victim' | 'caller' | 'citizen' | 'camera' | 'hideout'
@@ -29,6 +37,8 @@ export interface Target {
   dist: number
   sx: number
   sy: number
+  /** Close-up picture of this person, once taken. */
+  face?: string
 }
 
 export interface VictimHud {
@@ -40,6 +50,7 @@ export interface VictimHud {
   dist: number
   /** Degrees clockwise from straight ahead. */
   bearing: number
+  face?: string
 }
 
 export interface Hud {
@@ -49,13 +60,6 @@ export interface Hud {
   driving: boolean
   nearCar: boolean
   kmh: number
-}
-
-interface Figure {
-  group: THREE.Group
-  legL: THREE.Object3D
-  legR: THREE.Object3D
-  armR: THREE.Object3D
 }
 
 interface Npc {
@@ -77,7 +81,8 @@ interface Traffic {
   at: number
   cruise: number
   v: number
-  mesh: THREE.Object3D
+  car: CarMesh
+  beam: THREE.Object3D
 }
 
 interface ParkedCar {
@@ -85,15 +90,25 @@ interface ParkedCar {
   z: number
   h: number
   v: number
-  mesh: THREE.Object3D
+  car: CarMesh
+}
+
+export type Quality = 'auto' | 'high' | 'low'
+
+/** A real light that hops between the street lamps nearest the player. */
+interface LampSlot {
+  light: THREE.SpotLight | THREE.PointLight
+  lamp: number
+  k: number
 }
 
 const CYAN = 0x36e2ff
 const ALERT = 0xff2e4d
 const AMBER = 0xffb547
-const FOG = 0x131a2e
-const NEON = [CYAN, 0xff4fa3, AMBER]
 const LANE = 3.4
+/** Traffic drives on past the edge of town before it loops round. */
+const OUT = HALF + 95
+const UP = new THREE.Vector3(0, 1, 0)
 
 export class CityGame {
   readonly city: City
@@ -103,7 +118,25 @@ export class CityGame {
 
   private renderer: THREE.WebGLRenderer
   private scene = new THREE.Scene()
-  private camera = new THREE.PerspectiveCamera(62, 1, 0.1, 420)
+  private camera = new THREE.PerspectiveCamera(58, 1, 0.1, 460)
+  private composer: EffectComposer | null = null
+  private level = 3
+  private slow = 0
+  private auto = true
+  private scenery: Scenery
+  private posts: Post[] = []
+  private slots: LampSlot[] = []
+  private headlight = new THREE.SpotLight(0xfff0d0, 0, 46, 0.52, 0.7, 1.3)
+  private shadows: THREE.InstancedMesh | null = null
+  private studio = new THREE.Scene()
+  private studioCam = new THREE.PerspectiveCamera(24, 1, 0.05, 10)
+  private faces = new Map<number, string>()
+  private wanted: number[] = []
+  private envMap: THREE.Texture | null = null
+  private disposed = false
+  private sorted = { x: 1e9, z: 0 }
+  private camDist = 3.3
+  private camAt = -9
   private clock = performance.now()
   private raf = 0
   private fly = { k: 1 }
@@ -118,7 +151,6 @@ export class CityGame {
   private pitch = 0.16
   private lookedAt = -10
   private player: Figure
-  private walk = 0
 
   private keys = new Set<string>()
   private stick = { x: 0, y: 0 }
@@ -129,17 +161,20 @@ export class CityGame {
   private camHeads = new Map<string, THREE.Mesh>()
   private doorMarks = new Map<string, THREE.Object3D>()
   private beams: THREE.Object3D[] = []
-  private rain: THREE.LineSegments | null = null
+  private rain: THREE.LineSegments<THREE.BufferGeometry, THREE.ShaderMaterial> | null = null
   private target: Target | null = null
 
   constructor(
     private canvas: HTMLCanvasElement,
     difficulty: Difficulty,
     private onHud: (h: Hud) => void,
-    opts: { reducedMotion?: boolean; seed?: number; resume?: { world: WorldState; x: number; z: number } } = {},
+    opts: { reducedMotion?: boolean; quality?: Quality; seed?: number; onReady?: () => void; resume?: { world: WorldState; x: number; z: number } } = {},
   ) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' })
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5))
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' })
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping
+    this.renderer.toneMappingExposure = 1.25
+    this.renderer.shadowMap.enabled = true
+    this.renderer.shadowMap.type = THREE.PCFShadowMap
     this.city = makeCity(7)
     this.names = Object.fromEntries(this.city.people.map((p) => [p.id, p.name]))
     this.world = newWorld(difficulty, opts.seed ?? Math.floor(Math.random() * 1e9))
@@ -149,32 +184,45 @@ export class CityGame {
       this.pz = opts.resume.z
     }
     this.scene.background = new THREE.Color(FOG)
-    this.scene.fog = new THREE.FogExp2(FOG, 0.0062)
-    this.scene.add(new THREE.HemisphereLight(0xb9c4e2, 0x57485a, 1.9))
-    const moon = new THREE.DirectionalLight(0xffe2bd, 1.0)
-    moon.position.set(60, 120, 40)
-    this.scene.add(moon)
-
-    this.buildGround()
-    this.buildBuildings()
-    this.buildStreetLights()
+    this.scene.fog = new THREE.FogExp2(FOG, 0.0058)
+    this.scenery = buildScenery(this.scene, this.city)
+    this.camera.layers.enable(1)
+    this.posts = this.scenery.posts
+    this.buildLights()
     this.buildCameras()
     this.buildDoors()
     this.buildPeople()
     this.buildCars()
     if (!opts.reducedMotion) this.buildRain()
 
-    this.player = makeFigure(0x34506e, 0xb98a66, CYAN)
+    this.player = makeFigure(PLAYER_LOOK, { screen: CYAN, pack: true })
+    this.player.near[1].name = 'player-head'
     this.scene.add(this.player.group)
     this.player.group.position.set(this.px, 0.12, this.pz)
     this.player.group.rotation.y = this.facing
-    this.resize()
-    // Opening shot: sweep down from the skyline to the player.
-    if (!opts.reducedMotion && !opts.resume) this.sweep = gsap.fromTo(this.fly, { k: 1 }, { k: 0, duration: 4.2, ease: 'power3.inOut' })
+    this.setQuality(opts.quality ?? 'auto')
+    this.moveLights(10)
+    // Opening shot: from the skyline down to Arjun's face, then round behind him.
+    if (!opts.reducedMotion && !opts.resume) this.sweep = gsap.fromTo(this.fly, { k: 1 }, { k: 0, duration: 7.5, ease: 'none', paused: true })
     else this.fly.k = 0
     this.placeCamera()
     this.loop = this.loop.bind(this)
+    void this.warmUp(opts.onReady)
+  }
+
+  /** Compiles every shader off the main thread before the first frame, so the opening does not stutter. */
+  private async warmUp(onReady?: () => void) {
+    this.renderer.setRenderTarget(this.composer?.renderTarget1 ?? null)
+    const job = this.renderer.compileAsync(this.scene, this.camera)
+    this.renderer.setRenderTarget(null)
+    await Promise.race([job, new Promise((r) => setTimeout(r, 12000))])
+    if (this.disposed) return
+    this.portrait(this.npcs[0].p.id)
+    this.dress(0)
+    this.draw()
+    this.clock = performance.now()
     this.raf = requestAnimationFrame(this.loop)
+    onReady?.()
   }
 
   /* ───────── Input ───────── */
@@ -214,10 +262,15 @@ export class CityGame {
       c.v = 0
       this.driving = null
       // Step out on the driver's side, never inside a wall.
-      const out = collide(this.city, { x: c.x + Math.cos(c.h) * 2.2, z: c.z - Math.sin(c.h) * 2.2 }, 0.4)
+      // If a wall is in the way there, use the other door.
+      const side = (k: number) => ({ x: c.x + Math.cos(c.h) * 1.9 * k, z: c.z - Math.sin(c.h) * 1.9 * k })
+      const free = [side(1), side(-1)].find((q) => !this.solidAt(q.x, 1, q.z, 0.4)) ?? side(1)
+      const out = collide(this.city, free, 0.4)
       this.px = out.x
       this.pz = out.z
+      this.facing = c.h
       this.player.group.visible = true
+      driveWheels(c.car, 0, 0, false)
       return
     }
     const c = this.nearestCar()
@@ -264,16 +317,71 @@ export class CityGame {
 
   private loop(now: number) {
     this.raf = requestAnimationFrame(this.loop)
-    const dt = Math.min(0.06, (now - this.clock) / 1000)
+    const gap = Math.max(0, (now - this.clock) / 1000)
+    const dt = Math.min(0.06, gap)
     this.clock = now
     if (this.fly.k > 0) {
       if (this.paused) this.sweep?.pause()
       else {
         this.sweep?.resume()
+        this.time += dt
+        this.moveCrowd(dt)
+        this.moveTraffic(dt)
+        animate(this.player, 0, false, this.time, dt)
         this.placeCamera()
+        this.dress(dt)
       }
     } else if (!this.paused) this.step(dt)
-    this.renderer.render(this.scene, this.camera)
+    if (this.auto && !this.paused) this.watchSpeed(gap)
+    const want = this.wanted.pop()
+    if (want !== undefined) this.portrait(want)
+    this.draw()
+  }
+
+  /** Draws one frame at the current quality. */
+  draw() {
+    if (this.composer) this.composer.render()
+    else this.renderer.render(this.scene, this.camera)
+  }
+
+  /** Lowers the quality on slow machines, and raises it again if there is room. */
+  private watchSpeed(gap: number) {
+    if (gap > 0.13) return // a hidden or throttled tab, not a slow computer
+    this.slow = gap > 0.027 ? this.slow + gap : Math.max(0, this.slow - gap * 2)
+    if (this.slow > 2.5 && this.level > 0) {
+      this.setLevel(this.level - 1)
+      this.auto = this.level > 0
+    }
+  }
+
+  /** 4 and 3: everything. 2: the same in fewer pixels. 1: no reflections. 0: plain drawing for weak graphics chips. */
+  setLevel(level: number) {
+    this.level = level
+    this.slow = 0
+    this.renderer.shadowMap.enabled = level > 0
+    this.slots.forEach((q, i) => (q.light.castShadow = i === 0 && level > 0))
+    this.scenery.setReflection(level >= 2)
+    this.composer?.dispose()
+    this.composer = null
+    if (level > 0) {
+      const c = new EffectComposer(this.renderer, new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 2 }))
+      c.addPass(new RenderPass(this.scene, this.camera))
+      // Glow is soft anyway, so it is worked out at half size.
+      const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.34, 0.55, 1)
+      const size = bloom.setSize.bind(bloom)
+      bloom.setSize = (w, h) => size(w / 2, h / 2)
+      c.addPass(bloom)
+      c.addPass(new OutputPass())
+      this.composer = c
+    }
+    this.resize()
+  }
+  setQuality(q: Quality) {
+    this.auto = q === 'auto'
+    this.setLevel(q === 'low' ? 0 : q === 'high' ? 4 : window.matchMedia('(pointer: coarse)').matches ? 1 : 3)
+  }
+  get quality() {
+    return this.level
   }
 
   step(dt: number) {
@@ -292,6 +400,7 @@ export class CityGame {
     this.world = tickWorld(this.world, dt, near, this.names)
     this.placeCamera()
     this.updateMarkers(dt)
+    this.dress(dt)
     this.target = this.findTarget()
     if (this.time - this.hudAt > 0.08 || this.world.over) {
       this.hudAt = this.time
@@ -317,16 +426,33 @@ export class CityGame {
       const c = Math.cos(this.yaw)
       const mx = (-s * y + c * x) / len
       const mz = (-c * y - s * x) / len
-      let next = collide(this.city, { x: this.px + mx * speed * dt, z: this.pz + mz * speed * dt }, 0.45)
-      for (const o of [...this.cars, ...this.traffic.map((t) => this.trafficPos(t))]) next = pushOut(next, o, 1.7)
+      let next = { x: this.px + mx * speed * dt, z: this.pz + mz * speed * dt }
+      for (const o of this.cars) next = pushOutOfCar(next, o.x, o.z, o.h, 0.35)
+      for (const t of this.traffic) {
+        const q = this.trafficPos(t)
+        next = pushOutOfCar(next, q.x, q.z, heading(t), 0.35)
+      }
+      for (const o of this.posts) next = pushOut(next, o, o.r + 0.28)
+      next = collide(this.city, next, 0.45) // walls last, so nothing can shove you through one
+      const went = Math.hypot(next.x - this.px, next.z - this.pz) / Math.max(dt, 0.001)
       this.px = next.x
       this.pz = next.z
       this.facing = turnTo(this.facing, Math.atan2(mx, mz), dt * 12)
-      this.walk += speed * dt * 1.6
-      animate(this.player, this.walk, 0.7)
-    } else animate(this.player, this.walk, 0)
-    this.player.group.position.set(this.px, 0.12, this.pz)
+      animate(this.player, Math.min(speed, went), false, this.time, dt)
+    } else animate(this.player, 0, false, this.time, dt)
+    this.player.group.position.set(this.px, this.groundAt(this.px, this.pz), this.pz)
     this.player.group.rotation.y = this.facing
+  }
+
+  /** Pavement is a kerb higher than the road. */
+  private groundAt(x: number, z: number) {
+    const inBlock = (v: number) => {
+      const a = v + HALF - ROAD
+      const k = ((a % (BLOCK + ROAD)) + BLOCK + ROAD) % (BLOCK + ROAD)
+      return a < 0 || a > SIZE - ROAD ? -1 : Math.min(k, BLOCK - k)
+    }
+    const d = Math.min(inBlock(x), inBlock(z))
+    return 0.12 * smooth(-0.22, 0.02, d)
   }
 
   private drive(c: ParkedCar, dt: number) {
@@ -335,18 +461,26 @@ export class CityGame {
     if (y > 0) c.v += (c.v < 0 ? 30 : 13) * y * dt
     else if (y < 0) c.v += (c.v > 0 ? 34 : 9) * y * dt
     else c.v -= Math.sign(c.v) * Math.min(Math.abs(c.v), 7 * dt)
+    const braking = this.keys.has('Space') || (y < 0 && c.v > 0.5)
     if (this.keys.has('Space')) c.v -= Math.sign(c.v) * Math.min(Math.abs(c.v), 40 * dt)
     c.v = Math.max(-8, Math.min(26, c.v))
     const grip = Math.min(1, Math.abs(c.v) / 6) * (1 - Math.abs(c.v) / 60)
     c.h -= Math.max(-1, Math.min(1, steer)) * 2.1 * grip * Math.sign(c.v || 1) * dt
     const want = { x: c.x + Math.sin(c.h) * c.v * dt, z: c.z + Math.cos(c.h) * c.v * dt }
-    let next = collide(this.city, want, 1.5)
-    for (const o of [...this.cars.filter((q) => q !== c), ...this.traffic.map((t) => this.trafficPos(t))]) next = pushOut(next, o, 3)
+    let next: { x: number; z: number } = want
+    for (const o of [...this.cars.filter((q) => q !== c), ...this.traffic.map((t) => this.trafficPos(t))]) next = pushOut(next, o, 2.7)
+    for (const o of this.posts) next = pushOut(next, o, o.r + 1)
+    next = collide(this.city, next, 1.35)
     if (Math.hypot(next.x - want.x, next.z - want.z) > 0.02) c.v *= Math.max(0, 1 - 6 * dt)
     c.x = this.px = next.x
     c.z = this.pz = next.z
-    c.mesh.position.set(c.x, 0, c.z)
-    c.mesh.rotation.y = c.h
+    const m = c.car.group
+    m.position.set(c.x, this.groundAt(c.x, c.z), c.z)
+    m.rotation.set(0, c.h, 0)
+    // The body leans in corners and dips under braking.
+    m.rotateZ(Math.max(-1, Math.min(1, steer)) * grip * Math.min(1, Math.abs(c.v) / 18) * 0.035)
+    m.rotateX(braking && c.v > 2 ? 0.018 : y > 0 && c.v < 18 ? -0.012 : 0)
+    driveWheels(c.car, c.v * dt, -Math.max(-1, Math.min(1, steer)) * 0.45, braking)
     // The camera settles behind the car unless the player is looking around.
     if (Math.abs(c.v) > 2 && this.time - this.lookedAt > 1.2) this.yaw = turnTo(this.yaw, c.h + Math.PI, dt * 2.6)
   }
@@ -354,38 +488,48 @@ export class CityGame {
   private moveCrowd(dt: number) {
     const w = this.world
     const { waypoints, links } = this.city
+    const cam = this.camera.position
     for (const n of this.npcs) {
       const gone = n.p.role === 'caller' && w.busted.includes(n.p.ringId!)
       const d = Math.hypot(n.x - this.px, n.z - this.pz)
-      n.fig.group.visible = !gone && d < 130
+      const eye = Math.hypot(n.x - cam.x, n.z - cam.z)
+      n.fig.group.visible = !gone && d < 130 && (eye > 0.7 || cam.y > 2.2)
+      setDetail(n.fig, eye < 24)
       const onCall = n.p.role === 'caller' || w.victims.some((v) => v.personId === n.p.id)
-      n.fig.armR.rotation.x = onCall ? -2.5 : 0
-      if (onCall) {
-        animate(n.fig, 0, 0)
+      n.fig.phone.visible = onCall
+      let speed = 0
+      // Someone who gets a call in the middle of the road walks to the kerb first.
+      if (onCall && !(n.p.role === 'citizen' && this.groundAt(n.x, n.z) < 0.11)) {
         n.fig.group.rotation.y += Math.sin(this.time * 0.6 + n.phase) * 0.15 * dt
       } else {
         const b = waypoints[n.to]
-        const dx = b.x - n.x
-        const dz = b.z - n.z
+        const dx = b.x + n.side - n.x
+        const dz = b.z + n.side * 0.7 - n.z
         const left = Math.hypot(dx, dz)
-        if (left < 0.8 + Math.abs(n.side)) {
+        if (left < 0.6) {
           const opts = links[n.to].filter((k) => k !== n.from)
           n.phase = (n.phase * 7.13 + 1.7) % 6.28
           const next = opts[Math.floor((n.phase / 6.28) * opts.length)]
           n.from = n.to
           n.to = next
-        } else {
-          n.x += (dx / left) * n.p.speed * dt
-          n.z += (dz / left) * n.p.speed * dt
-          n.fig.group.rotation.y = turnTo(n.fig.group.rotation.y, Math.atan2(dx, dz), dt * 6)
-          if (d < 130) animate(n.fig, this.time * n.p.speed * 3.4 + n.phase, 0.5)
         }
+        speed = n.p.speed
+        n.x += (dx / Math.max(0.01, left)) * speed * dt
+        n.z += (dz / Math.max(0.01, left)) * speed * dt
+        n.fig.group.rotation.y = turnTo(n.fig.group.rotation.y, Math.atan2(dx, dz), dt * 6)
         // People step out of the way of the player and the player's car.
-        const free = pushOut(n, { x: this.px, z: this.pz }, this.driving ? 2.6 : 0.8)
+        let free = pushOut(n, { x: this.px, z: this.pz }, this.driving ? 2.4 : 0.7)
+        for (const o of this.cars) free = pushOutOfCar(free, o.x, o.z, o.h, 0.35)
+        for (const t of this.traffic) {
+          const q = this.trafficPos(t)
+          free = pushOutOfCar(free, q.x, q.z, heading(t), 0.3)
+        }
+        free = collide(this.city, free, 0.35)
         n.x = free.x
         n.z = free.z
       }
-      n.fig.group.position.set(n.x, 0.12, n.z)
+      if (n.fig.group.visible && (d < 60 || this.time % 0.1 < dt)) animate(n.fig, speed, onCall, this.time + n.phase, d < 60 ? dt : Math.max(dt, 0.1))
+      n.fig.group.position.set(n.x, this.groundAt(n.x, n.z), n.z)
     }
   }
 
@@ -418,45 +562,99 @@ export class CityGame {
         }
       }
       for (const c of this.cars) check(c)
+      // Stop for people on the crossing.
+      for (const n of this.npcs) {
+        const a = along(n)
+        if (a > 0 && a < 12 && across(n) < 1.9 && n.fig.group.visible) gap = Math.min(gap, a + 1.5)
+      }
       const want = gap < 7 ? 0 : gap < 14 ? t.cruise * 0.45 : t.cruise
-      t.v += Math.max(-26 * dt, Math.min(7 * dt, want - t.v))
+      const before = t.v
+      t.v = Math.max(0, t.v + Math.max(-26 * dt, Math.min(5 * dt, want - t.v)))
       t.at += t.v * t.dir * dt
-      if (t.at > HALF) t.at = -HALF
-      if (t.at < -HALF) t.at = HALF
+      if (t.at > OUT) t.at = -OUT
+      if (t.at < -OUT) t.at = OUT
       const q = this.trafficPos(t)
-      t.mesh.position.set(q.x, 0, q.z)
+      t.car.group.position.set(q.x, 0, q.z)
+      t.car.group.visible = Math.hypot(q.x - this.px, q.z - this.pz) < 190
+      driveWheels(t.car, t.v * dt, 0, t.v < before - 0.01 || t.v < 0.3)
     }
   }
 
   /* ───────── Camera and aiming ───────── */
 
+  private zoom(fov: number) {
+    if (Math.abs(this.camera.fov - fov) < 0.01) return
+    this.camera.fov = fov
+    this.camera.updateProjectionMatrix()
+  }
+
   private placeCamera() {
     const drive = !!this.driving
     const cp = Math.cos(this.pitch)
     const f = { x: -Math.sin(this.yaw) * cp, y: -Math.sin(this.pitch), z: -Math.cos(this.yaw) * cp }
-    const shoulder = drive ? 0 : 0.8
+    // Slide the over-the-shoulder point back in when it would sit inside a wall.
+    let shoulder = drive ? 0 : 0.55
+    while (shoulder > 0 && this.solidAt(this.px + Math.cos(this.yaw) * shoulder, 1.6, this.pz - Math.sin(this.yaw) * shoulder, 0.25)) shoulder -= 0.1
+    shoulder = Math.max(0, shoulder)
     const tx = this.px + Math.cos(this.yaw) * shoulder
     const tz = this.pz - Math.sin(this.yaw) * shoulder
-    const ty = drive ? 2.2 : 1.85
+    const ty = drive ? 1.95 : 1.72
     // Pull the camera in when a building is in the way.
-    const max = drive ? 9.5 : 5.2
+    const max = drive ? 7.6 : 3.3
     let dist = max
-    for (let d = 0.6; d <= max; d += 0.4) {
-      if (this.solidAt(tx - f.x * d, ty - f.y * d, tz - f.z * d, 0.35)) {
-        dist = Math.max(0.6, d - 0.5)
+    for (let d = 0.3; d <= max; d += 0.2) {
+      if (this.solidAt(tx - f.x * d, ty - f.y * d, tz - f.z * d, 0.25)) {
+        dist = Math.max(0.3, d - 0.25)
         break
       }
     }
+    // Poles and trunks get the same treatment, but eased, because they flick past.
+    let want = dist
+    for (const o of this.posts) {
+      if (o.low) continue
+      const dx = o.x - tx
+      const dz = o.z - tz
+      const back = -(dx * f.x + dz * f.z) / cp
+      const off = Math.abs(dx * Math.cos(this.yaw) - dz * Math.sin(this.yaw))
+      if (back > 0.5 && back < dist * cp + 0.3 && off < o.r + 0.22) want = Math.min(want, Math.max(0.4, back / cp - o.r - 0.3))
+    }
+    const gone = this.time - this.camAt
+    this.camAt = this.time
+    this.camDist = gone > 0.3 || gone < 0 ? want : this.camDist + (want - this.camDist) * Math.min(1, gone * 9)
+    dist = Math.min(dist, this.camDist)
     this.camera.position.set(tx - f.x * dist, Math.max(0.5, ty - f.y * dist), tz - f.z * dist)
+    this.player.group.visible = !drive && (dist > 0.9 || this.fly.k > 0)
     if (this.fly.k > 0) {
-      const k = this.fly.k
-      const a = k * 1.6
-      this.camera.position.set(this.camera.position.x + Math.sin(a) * 120 * k, this.camera.position.y + 95 * k, this.camera.position.z + Math.cos(a) * 110 * k)
-      const s = 1 - k
-      this.camera.lookAt(this.px + f.x * 20 * s, 1.8, this.pz + f.z * 20 * s)
+      const t = 1 - this.fly.k
+      const face = { x: Math.sin(this.facing), z: Math.cos(this.facing) }
+      const end = this.camera.position.clone()
+      const seen = new THREE.Vector3(end.x + f.x * 10, end.y + f.y * 10, end.z + f.z * 10)
+      const eyes = new THREE.Vector3(this.px, 1.76, this.pz)
+      // Slow drift past the face.
+      const orbit = (a: number, r: number, y: number) => new THREE.Vector3(this.px + face.x * r, y, this.pz + face.z * r).sub(eyes).applyAxisAngle(UP, a).add(eyes)
+      const cut = 0.45
+      if (t < cut) {
+        const k = 1 - smooth(0, cut, t)
+        const a = k * 1.7 + 0.5
+        this.zoom(58 - 22 * smooth(0.25, cut, t))
+        const near = orbit(0.55, 1.05, 1.8)
+        this.camera.position.set(near.x + Math.sin(a) * 125 * k * k, near.y + 95 * k * k, near.z + Math.cos(a) * 115 * k * k)
+        this.camera.lookAt(eyes)
+      } else {
+        const q = (t - cut) / (1 - cut)
+        const go = smooth(0.38, 1, q)
+        this.zoom(36 + 22 * go)
+        const r = 1.05 + go * (Math.hypot(end.x - this.px, end.z - this.pz) - 1.05)
+        const turn = Math.atan2(end.x - this.px, end.z - this.pz) - this.facing
+        const full = Math.atan2(Math.sin(turn), Math.cos(turn))
+        const p = orbit(0.55 - q * 0.25 + go * (Math.abs(full) - 0.3), r, 1.8 + go * (end.y - 1.8))
+        this.camera.position.copy(p).lerp(end, smooth(0.8, 1, go))
+        this.camera.lookAt(eyes.lerp(seen, smooth(0.45, 1, go)))
+      }
       this.camera.updateMatrixWorld()
       return
     }
+    this.zoom(58)
     this.camera.lookAt(this.camera.position.x + f.x, this.camera.position.y + f.y, this.camera.position.z + f.z)
     this.camera.updateMatrixWorld()
   }
@@ -527,7 +725,8 @@ export class CityGame {
     if (!best) return null
     const b = best as { build: () => Omit<Target, 'sx' | 'sy'>; at: THREE.Vector3 }
     const s = b.at.clone().project(this.camera)
-    return { ...b.build(), sx: (s.x + 1) / 2, sy: (1 - s.y) / 2 }
+    const t = b.build()
+    return { ...t, sx: (s.x + 1) / 2, sy: (1 - s.y) / 2, face: this.faceOf(t.personId) }
   }
 
   pushHud() {
@@ -545,7 +744,7 @@ export class CityGame {
         const dz = n.z - this.pz
         const s = Math.sin(this.yaw)
         const c = Math.cos(this.yaw)
-        return { id: v.id, name: n.p.name, amount: v.amount, left: Math.max(0, v.expires - w.t), total, dist: Math.hypot(dx, dz), bearing: (Math.atan2(dx * c - dz * s, -(dx * s + dz * c)) * 180) / Math.PI }
+        return { id: v.id, face: this.faceOf(n.p.id), name: n.p.name, amount: v.amount, left: Math.max(0, v.expires - w.t), total, dist: Math.hypot(dx, dz), bearing: (Math.atan2(dx * c - dz * s, -(dx * s + dz * c)) * 180) / Math.PI }
       }),
     })
   }
@@ -571,17 +770,11 @@ export class CityGame {
       m.visible = w.revealedHideouts.includes(id) && !w.busted.includes(id)
       m.scale.set(pulse, 1, pulse)
     }
-    for (const [id, head] of this.camHeads) (head.material as THREE.MeshBasicMaterial).color.setHex(w.hackedCams.includes(id) ? 0x3dffa8 : Math.sin(this.time * 6) > 0 ? ALERT : 0x551018)
+    for (const [id, head] of this.camHeads) (head.material as THREE.MeshBasicMaterial).color.setHex(w.hackedCams.includes(id) ? 0x3dffa8 : Math.sin(this.time * 6) > 0 ? ALERT : 0x551018).multiplyScalar(3)
     if (this.rain) {
-      this.rain.position.set(this.px, 0, this.pz)
-      const a = this.rain.geometry.getAttribute('position') as THREE.BufferAttribute
-      const arr = a.array as Float32Array
-      for (let i = 1; i < arr.length; i += 6) {
-        arr[i] -= 26 * dt
-        if (arr[i] < 0) arr[i] += 24
-        arr[i + 3] = arr[i] + 0.55
-      }
-      a.needsUpdate = true
+      this.rain.position.set(this.camera.position.x, 0, this.camera.position.z)
+      this.rain.material.uniforms.uTime.value = this.time
+      this.rain.material.uniforms.uAt.value.copy(this.rain.position)
     }
   }
 
@@ -658,170 +851,227 @@ export class CityGame {
 
   /* ───────── Building the scene ───────── */
 
-  private buildGround() {
-    const lam = (color: number) => new THREE.MeshLambertMaterial({ color })
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(SIZE + 240, SIZE + 240), lam(0x23262e))
-    ground.rotation.x = -Math.PI / 2
-    this.scene.add(ground)
-    const walkGeo = new THREE.BoxGeometry(BLOCK, 0.12, BLOCK)
-    const walk = lam(0x4d505a)
-    const grass = lam(0x2a5c3a)
-    for (let i = 0; i < GRID; i++) for (let j = 0; j < GRID; j++) {
-      const x = blockMin(i) + BLOCK / 2
-      const z = blockMin(j) + BLOCK / 2
-      const m = new THREE.Mesh(walkGeo, walk)
-      m.position.set(x, 0.06, z)
-      this.scene.add(m)
-      if (this.city.parks.some((p) => p.x === x && p.z === z)) {
-        const g = new THREE.Mesh(new THREE.BoxGeometry(BLOCK - 8, 0.06, BLOCK - 8), grass)
-        g.position.set(x, 0.15, z)
-        this.scene.add(g)
+  private buildLights() {
+    this.scene.add(new THREE.HemisphereLight(0x8fa3d8, 0x4a3a34, 0.75))
+    const moon = new THREE.DirectionalLight(0xa9bcf0, 0.55)
+    moon.position.set(42, 62, 30)
+    this.scene.add(moon)
+    // One lamp near the player casts real shadows; the next few only light.
+    for (let i = 0; i < 4; i++) {
+      const light = i === 0 ? new THREE.SpotLight(0xffc489, 0, 24, 1.15, 0.75, 1.6) : new THREE.PointLight(0xffc489, 0, 20, 1.7)
+      if (light instanceof THREE.SpotLight) {
+        light.castShadow = true
+        light.shadow.mapSize.set(1024, 1024)
+        light.shadow.camera.near = 0.5
+        light.shadow.camera.far = 24
+        light.shadow.bias = -0.0006
+        light.shadow.normalBias = 0.02
+        light.shadow.radius = 3
+        this.scene.add(light.target)
       }
+      this.scene.add(light)
+      this.slots.push({ light, lamp: -1, k: 0 })
     }
-    // Lane dashes on every road.
-    const dashes: THREE.Matrix4[] = []
-    for (let k = 0; k <= GRID; k++) for (let a = -HALF + 4; a < HALF; a += 9) {
-      if (Array.from({ length: GRID + 1 }, (_, q) => roadCenter(q)).some((c) => Math.abs(a - c) < ROAD / 2 + 1)) continue
-      dashes.push(new THREE.Matrix4().makeTranslation(roadCenter(k), 0.03, a))
-      dashes.push(new THREE.Matrix4().makeRotationY(Math.PI / 2).setPosition(a, 0.03, roadCenter(k)))
+    this.scene.add(this.headlight, this.headlight.target)
+
+    // A small glowing street for shiny things to reflect.
+    const env = new THREE.Scene()
+    env.background = new THREE.Color(0x0c1120)
+    const glow = (color: number, k: number, x: number, y: number, z: number, w: number, h: number, d: number) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(k) }))
+      m.position.set(x, y, z)
+      env.add(m)
     }
-    this.addInstances(new THREE.BoxGeometry(0.22, 0.02, 3.4), new THREE.MeshBasicMaterial({ color: 0x8d96ab }), dashes)
-    // Zebra crossings where the sidewalks meet the road.
-    const zebra: THREE.Matrix4[] = []
-    for (let i = 0; i <= GRID; i++) for (let j = 0; j <= GRID; j++) for (const s of [-1, 1]) for (let q = -2.5; q <= 2.5; q++) {
-      const o = s * (ROAD / 2 + 2)
-      zebra.push(new THREE.Matrix4().makeTranslation(roadCenter(i) + q * 2.2, 0.025, roadCenter(j) + o))
-      zebra.push(new THREE.Matrix4().makeRotationY(Math.PI / 2).setPosition(roadCenter(i) + o, 0.025, roadCenter(j) + q * 2.2))
+    glow(0x20232c, 1, 0, -6, 0, 60, 1, 60)
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * 6.283
+      glow(0x1a1d28, 1, Math.sin(a) * 18, 3, Math.cos(a) * 18, 7, 18, 7)
+      glow([0xffc78a, 0xffd9a8, 0x9cc8ff][i % 3], 2.2, Math.sin(a) * 13.8, 1 + (i % 4) * 2, Math.cos(a) * 13.8, 1.2, 1.4, 1.2)
+      if (i % 2) glow(0xffc489, 9, Math.sin(a + 0.3) * 9, 6, Math.cos(a + 0.3) * 9, 0.9, 0.3, 0.9)
     }
-    this.addInstances(new THREE.BoxGeometry(1, 0.02, 2.6), new THREE.MeshLambertMaterial({ color: 0xaeb3bd }), zebra)
-    // Park trees.
-    const r = rng(5)
-    const trunks: THREE.Matrix4[] = []
-    const crowns: THREE.Matrix4[] = []
-    for (const p of this.city.parks) for (let i = 0; i < 16; i++) {
-      const x = p.x + (r() - 0.5) * (BLOCK - 12)
-      const z = p.z + (r() - 0.5) * (BLOCK - 12)
-      const s = 0.8 + r() * 0.7
-      trunks.push(new THREE.Matrix4().makeScale(s, s, s).setPosition(x, 1.2 * s, z))
-      crowns.push(new THREE.Matrix4().makeScale(s, s, s).setPosition(x, 4 * s, z))
-    }
-    this.addInstances(new THREE.CylinderGeometry(0.18, 0.25, 2.4, 6), lam(0x5a4030), trunks)
-    this.addInstances(new THREE.IcosahedronGeometry(1.9, 0), lam(0x2f7d4f), crowns)
+    glow(0x3a4a78, 1.2, 0, 24, 0, 40, 1, 40)
+    const pm = new THREE.PMREMGenerator(this.renderer)
+    this.envMap = pm.fromScene(env, 0.03).texture
+    pm.dispose()
+    this.scene.environment = this.envMap
+    this.scene.environmentIntensity = 0.55
+
+    this.studio.background = new THREE.Color(0x1a2130)
+    this.studio.environment = this.envMap
+    this.studio.environmentIntensity = 0.9
+    const key = new THREE.DirectionalLight(0xffe2c4, 2.6)
+    key.position.set(-1.4, 2.6, 2.4)
+    const rim = new THREE.DirectionalLight(0x55ccff, 2.2)
+    rim.position.set(2, 2, -2)
+    this.studio.add(key, rim, new THREE.HemisphereLight(0xaebcdc, 0x55453c, 1))
   }
 
-  private addInstances(geo: THREE.BufferGeometry, mat: THREE.Material, at: THREE.Matrix4[]) {
-    const m = new THREE.InstancedMesh(geo, mat, at.length)
-    at.forEach((x, i) => m.setMatrixAt(i, x))
-    m.frustumCulled = false
-    this.scene.add(m)
-    return m
+  /** Per-frame dressing that is not game logic: lights, sky, contact shadows. */
+  private dress(dt: number) {
+    const u = this.scenery.uniforms
+    u.time.value = this.time
+    const cam = this.camera.position
+    this.scenery.sky.position.copy(cam)
+    if (Math.hypot(cam.x - this.sorted.x, cam.z - this.sorted.z) > 6) {
+      this.sorted = { x: cam.x, z: cam.z }
+      this.scenery.sortFor(cam.x, cam.z)
+    }
+    this.moveLights(dt)
+    const h = this.driving
+    this.headlight.intensity = h ? 60 : 0
+    if (h) {
+      const s = Math.sin(h.h)
+      const c = Math.cos(h.h)
+      this.headlight.position.set(h.x + s * 2.2, 0.85, h.z + c * 2.2)
+      this.headlight.target.position.set(h.x + s * 14, 0.1, h.z + c * 14)
+    }
+    const m = this.shadows
+    if (!m) return
+    const M = new THREE.Matrix4()
+    const q = new THREE.Quaternion()
+    let i = 0
+    const put = (x: number, y: number, z: number, ry: number, w: number, l: number) => m.setMatrixAt(i++, M.compose(new THREE.Vector3(x, y + 0.016, z), q.setFromAxisAngle(UP, ry), new THREE.Vector3(w, 1, l)))
+    if (this.player.group.visible) put(this.px, this.player.group.position.y, this.pz, 0, 0.95, 0.95)
+    for (const n of this.npcs) if (n.fig.group.visible) put(n.x, n.fig.group.position.y, n.z, 0, 0.95, 0.95)
+    for (const c of this.cars) put(c.x, c.car.group.position.y, c.z, c.h, 2.7, 5.4)
+    for (const t of this.traffic) if (t.car.group.visible) put(t.car.group.position.x, 0, t.car.group.position.z, heading(t), 2.6, 5.2)
+    m.count = i
+    m.instanceMatrix.needsUpdate = true
   }
 
-  private buildBuildings() {
-    const mat = new THREE.ShaderMaterial({
-      fog: true,
-      uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, {}]),
-      vertexShader: `
-        #include <common>
-        #include <fog_pars_vertex>
-        varying vec3 vP; varying vec3 vN; varying vec3 vTint;
-        void main() {
-          vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
-          vP = wp.xyz; vN = normal; vTint = instanceColor;
-          vec4 mvPosition = viewMatrix * wp;
-          gl_Position = projectionMatrix * mvPosition;
-          #include <fog_vertex>
-        }`,
-      fragmentShader: `
-        #include <common>
-        #include <fog_pars_fragment>
-        varying vec3 vP; varying vec3 vN; varying vec3 vTint;
-        float h(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
-        void main() {
-          vec3 col;
-          if (abs(vN.y) > 0.5) col = vTint * 0.35;
-          else {
-            float side = step(0.5, abs(vN.x));
-            float u = mix(vP.x, vP.z, side);
-            vec2 g = vec2(u / 2.4, (vP.y - 0.6) / 3.2);
-            vec2 f = fract(g);
-            float win = step(0.18, f.x) * step(f.x, 0.82) * step(0.28, f.y) * step(f.y, 0.8) * step(0.0, g.y);
-            float fixedAxis = floor(mix(vP.z, vP.x, side) / 4.0);
-            float r = h(vec3(floor(g), fixedAxis + side * 17.0));
-            vec3 lit = mix(vec3(1.0, 0.78, 0.45), vec3(0.55, 0.8, 1.0), step(0.82, r));
-            float on = step(0.52, r);
-            col = vTint * (0.42 + 0.22 * side);
-            col = mix(col, mix(vec3(0.05, 0.07, 0.12), lit * (0.45 + 0.5 * r), on), win);
-            col += vec3(0.16, 0.13, 0.09) * smoothstep(7.0, 0.0, vP.y);
-          }
-          gl_FragColor = vec4(col, 1.0);
-          #include <colorspace_fragment>
-          #include <fog_fragment>
-        }`,
+  private moveLights(dt: number) {
+    const L = this.scenery.lamps
+    const near = L.map((l, i) => [Math.hypot(l.x - this.px, l.z - this.pz), i])
+      .filter((a) => a[0] < 46)
+      .sort((a, b) => a[0] - b[0])
+      .slice(0, this.slots.length)
+      .map((a) => a[1])
+    // The opening close-up borrows two of the lights as a film-style key and rim on the face.
+    const film = this.fly.k > 0 && this.fly.k < 0.999
+    const fade = film ? smooth(0, 0.35, this.fly.k) : 0
+    ;[2, 3].forEach((i) => {
+      if (!film) return
+      const s = this.slots[i]
+      const a = this.facing + (i === 2 ? 1.0 : -2.3)
+      s.lamp = -1
+      s.k = 0
+      s.light.position.set(this.px + Math.sin(a) * 1.5, i === 2 ? 2.35 : 2.2, this.pz + Math.cos(a) * 1.5)
+      s.light.intensity = (i === 2 ? 5.5 : 6) * fade
     })
-    const bs = this.city.buildings
-    const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat, bs.length)
-    const c = new THREE.Color()
-    bs.forEach((b, i) => {
-      mesh.setMatrixAt(i, new THREE.Matrix4().makeScale(b.w, b.h, b.d).setPosition(b.x, b.h / 2, b.z))
-      mesh.setColorAt(i, c.setHSL(0.58 + b.hue * 0.14, 0.22, 0.2 + b.hue * 0.12))
-      if (b.neon !== null) {
-        const band = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.3, 0.5, b.d + 0.3), new THREE.MeshBasicMaterial({ color: NEON[b.neon] }))
-        band.position.set(b.x, b.h - 1.2, b.z)
-        this.scene.add(band)
+    for (const s of film ? this.slots.slice(0, 2) : this.slots) {
+      const main = s === this.slots[0]
+      const keep = main ? s.lamp === near[0] : near.slice(1).includes(s.lamp)
+      s.k = Math.max(0, Math.min(1, s.k + (keep ? dt : -dt) * 5))
+      if (!keep && s.k === 0) {
+        const next = main ? near[0] : near.slice(1).find((i) => !this.slots.some((q) => q !== s && q.lamp === i))
+        s.lamp = next ?? -1
+        if (next !== undefined) {
+          s.light.position.set(L[next].x, 6.1, L[next].z)
+          if (s.light instanceof THREE.SpotLight) s.light.target.position.set(L[next].x, 0, L[next].z)
+        }
       }
-    })
-    mesh.frustumCulled = false
-    this.scene.add(mesh)
+      s.light.intensity = s.lamp < 0 ? 0 : (main ? 78 : 52) * s.k
+    }
   }
 
-  private buildStreetLights() {
-    const poles: THREE.Matrix4[] = []
-    const lamps: THREE.Matrix4[] = []
-    const pools: THREE.Matrix4[] = []
-    const flat = new THREE.Matrix4().makeRotationX(-Math.PI / 2)
-    for (let i = 0; i < GRID; i++) for (let j = 0; j < GRID; j++) {
-      const x0 = blockMin(i)
-      const z0 = blockMin(j)
-      for (const [x, z] of [[x0 + 0.6, z0 + 14], [x0 + BLOCK - 0.6, z0 + 30], [x0 + 30, z0 + 0.6], [x0 + 14, z0 + BLOCK - 0.6]]) {
-        poles.push(new THREE.Matrix4().makeTranslation(x, 3, z))
-        lamps.push(new THREE.Matrix4().makeTranslation(x, 6.1, z))
-        pools.push(flat.clone().setPosition(x, 0.16, z))
-      }
-    }
-    this.addInstances(new THREE.CylinderGeometry(0.07, 0.1, 6, 5), new THREE.MeshLambertMaterial({ color: 0x4a5268 }), poles)
-    this.addInstances(new THREE.SphereGeometry(0.26, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffd9a0 }), lamps)
+  /* ───────── Faces for the scan card ───────── */
+
+  private faceOf(id?: number) {
+    if (id === undefined) return undefined
+    const f = this.faces.get(id)
+    if (!f && !this.wanted.includes(id)) this.wanted.push(id)
+    return f
+  }
+
+  /** Photographs one person against a plain backdrop, using the corner of the game canvas. */
+  private portrait(id: number) {
+    if (this.faces.has(id)) return
+    const n = this.npcs.find((q) => q.p.id === id)
+    if (!n) return
+    const { group } = n.fig
+    const was = { p: group.position.clone(), r: group.rotation.y, call: n.fig.call, gait: n.fig.gait, phone: n.fig.phone.visible, seen: group.visible, near: n.fig.near[0].visible }
+    this.studio.add(group)
+    group.position.set(0, 0, 0)
+    group.rotation.y = 0
+    group.visible = true
+    n.fig.call = n.fig.gait = 0
+    n.fig.phone.visible = false
+    animate(n.fig, 0, false, 0, 0)
+    n.fig.bones[2].rotation.set(0, 0, 0)
+    setDetail(n.fig, true)
+    const y = 1.6 * group.scale.y
+    this.studioCam.position.set(0.22, y + 0.05, 1.15)
+    this.studioCam.lookAt(0, y - 0.01, 0)
+    const S = 144
+    const px = Math.floor(S * this.renderer.getPixelRatio())
+    this.renderer.setRenderTarget(null)
+    this.renderer.setScissorTest(true)
+    this.renderer.setScissor(0, 0, S, S)
+    this.renderer.setViewport(0, 0, S, S)
+    this.renderer.render(this.studio, this.studioCam)
     const cv = document.createElement('canvas')
-    cv.width = cv.height = 64
-    const g = cv.getContext('2d')!
-    const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32)
-    grad.addColorStop(0, 'rgba(255,200,130,0.55)')
-    grad.addColorStop(1, 'rgba(255,200,130,0)')
-    g.fillStyle = grad
-    g.fillRect(0, 0, 64, 64)
-    this.addInstances(new THREE.PlaneGeometry(17, 17), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(cv), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }), pools)
+    cv.width = cv.height = S
+    cv.getContext('2d')!.drawImage(this.canvas, 0, this.canvas.height - px, px, px, 0, 0, S, S)
+    this.faces.set(id, cv.toDataURL('image/jpeg', 0.85))
+    this.renderer.setScissorTest(false)
+    this.renderer.setViewport(0, 0, this.canvas.clientWidth || 1, this.canvas.clientHeight || 1)
+    this.scene.add(group)
+    group.position.copy(was.p)
+    group.rotation.y = was.r
+    group.visible = was.seen
+    n.fig.call = was.call
+    n.fig.gait = was.gait
+    n.fig.phone.visible = was.phone
+    setDetail(n.fig, was.near)
+    animate(n.fig, 0, false, 0, 0)
   }
 
   private buildCameras() {
-    const poleGeo = new THREE.CylinderGeometry(0.08, 0.1, 5.6, 5)
-    const poleMat = new THREE.MeshLambertMaterial({ color: 0x9aa4ba })
+    const metal = new THREE.MeshStandardMaterial({ color: 0x8c939f, roughness: 0.45, metalness: 0.6 })
+    const shellMat = new THREE.MeshStandardMaterial({ color: 0xdfe3ea, roughness: 0.35 })
+    const lens = new THREE.MeshStandardMaterial({ color: 0x05070a, roughness: 0.05, metalness: 0.9 })
+    const G = { pole: new THREE.CylinderGeometry(0.07, 0.1, 5.7, 10), foot: new THREE.CylinderGeometry(0.18, 0.2, 0.25, 10), arm: new THREE.BoxGeometry(0.06, 0.06, 0.7), body: new THREE.CapsuleGeometry(0.13, 0.42, 4, 12).rotateX(Math.PI / 2), hood: new THREE.BoxGeometry(0.32, 0.03, 0.8), lens: new THREE.CylinderGeometry(0.09, 0.09, 0.06, 14).rotateX(Math.PI / 2), eye: new THREE.SphereGeometry(0.055, 10, 8), cab: new THREE.BoxGeometry(0.34, 0.5, 0.2) }
     for (const c of this.city.cameras) {
-      const pole = new THREE.Mesh(poleGeo, poleMat)
-      pole.position.set(c.x, 2.8, c.z)
-      const box = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.3, 0.8), new THREE.MeshLambertMaterial({ color: 0xdfe6f2 }))
-      box.position.set(c.x, 5.6, c.z)
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6), new THREE.MeshBasicMaterial({ color: ALERT }))
-      eye.position.set(c.x, 5.9, c.z)
-      this.scene.add(pole, box, eye)
+      const g = new THREE.Group()
+      const add = (geo: THREE.BufferGeometry, m: THREE.Material, x: number, y: number, z: number, p: THREE.Object3D = g) => {
+        const o = new THREE.Mesh(geo, m)
+        o.position.set(x, y, z)
+        p.add(o)
+        return o
+      }
+      add(G.pole, metal, 0, 2.85, 0).castShadow = true
+      add(G.foot, metal, 0, 0.2, 0)
+      add(G.cab, shellMat, 0, 1.7, -0.16)
+      add(G.arm, metal, 0, 5.6, 0.3)
+      const headG = new THREE.Group()
+      headG.position.set(0, 5.45, 0.62)
+      headG.rotation.x = 0.35
+      add(G.body, shellMat, 0, 0, 0, headG)
+      add(G.hood, shellMat, 0, 0.15, 0.06, headG)
+      add(G.lens, lens, 0, 0, 0.33, headG)
+      const eye = add(G.eye, new THREE.MeshBasicMaterial({ color: ALERT }), 0, 0.2, 0.36, headG)
+      g.add(headG)
+      g.position.set(c.x, 0.1, c.z)
+      g.rotation.y = Math.PI * 1.25 // look back over the junction
+      this.scene.add(g)
       this.camHeads.set(c.id, eye)
+      this.posts.push({ x: c.x, z: c.z, r: 0.16 })
     }
   }
 
   private beam(color: number, height: number) {
     const g = new THREE.Group()
-    const b = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, height, 12, 1, true), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.28, depthWrite: false, side: THREE.DoubleSide, fog: false }))
-    b.position.y = height / 2
-    const ring = new THREE.Mesh(new THREE.RingGeometry(1.1, 1.4, 24), new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, fog: false }))
+    const fade = canvasTexture(4, 128, (x) => {
+      const q = x.createLinearGradient(0, 0, 0, 128)
+      q.addColorStop(0, 'rgba(255,255,255,0)')
+      q.addColorStop(0.9, 'rgba(255,255,255,1)')
+      q.addColorStop(1, 'rgba(255,255,255,0)')
+      x.fillStyle = q
+      x.fillRect(0, 0, 4, 128)
+    })
+    const b = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, height, 24, 1, true), new THREE.MeshBasicMaterial({ color, map: fade, transparent: true, opacity: 0.17, depthWrite: false, side: THREE.DoubleSide, fog: false, blending: THREE.AdditiveBlending }))
+    b.position.y = height / 2 + 2.5 // starts above head height, so it never hides the person
+    const ring = new THREE.Mesh(new THREE.RingGeometry(1.2, 1.32, 48), new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, fog: false, transparent: true, opacity: 0.8 }))
     ring.rotation.x = -Math.PI / 2
     ring.position.y = 0.2
     g.add(b, ring)
@@ -838,11 +1088,20 @@ export class CityGame {
       // The door itself, set into the wall behind the marker.
       const b = this.city.buildings[h.building]
       const door = new THREE.Group()
-      const slab = new THREE.Mesh(new THREE.BoxGeometry(1.7, 2.7, 0.16), new THREE.MeshLambertMaterial({ color: 0x2b3242 }))
-      slab.position.y = 1.47
-      const light = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.14, 0.24), new THREE.MeshBasicMaterial({ color: CYAN }))
-      light.position.y = 2.95
-      door.add(slab, light)
+      const put = (w: number, y0: number, h2: number, d: number, x: number, m: THREE.Material) => {
+        const o = new THREE.Mesh(new THREE.BoxGeometry(w, h2, d), m)
+        o.position.set(x, y0 + h2 / 2, 0)
+        door.add(o)
+      }
+      const steel = new THREE.MeshStandardMaterial({ color: 0x2a3440, roughness: 0.45, metalness: 0.6 })
+      const frame = new THREE.MeshStandardMaterial({ color: 0x14181f, roughness: 0.6 })
+      put(2.0, 0.12, 2.75, 0.14, 0, frame)
+      put(1.66, 0.14, 2.55, 0.2, 0, steel)
+      for (const y of [0.45, 1.2, 1.95]) put(1.4, y, 0.55, 0.23, 0, frame)
+      put(0.05, 1.05, 0.3, 0.34, 0.68, new THREE.MeshStandardMaterial({ color: 0xc4cad4, roughness: 0.2, metalness: 0.9 }))
+      put(0.16, 1.25, 0.24, 0.16, 1.14, frame)
+      put(0.1, 1.33, 0.06, 0.18, 1.14, new THREE.MeshBasicMaterial({ color: new THREE.Color(CYAN).multiplyScalar(2) }))
+      put(2.0, 2.9, 0.1, 0.24, 0, new THREE.MeshBasicMaterial({ color: new THREE.Color(CYAN).multiplyScalar(1.6) }))
       const sideX = Math.abs(h.door.x - b.x) > b.w / 2
       door.position.set(sideX ? b.x + Math.sign(h.door.x - b.x) * (b.w / 2 + 0.05) : h.door.x, 0, sideX ? h.door.z : b.z + Math.sign(h.door.z - b.z) * (b.d / 2 + 0.05))
       door.rotation.y = sideX ? Math.PI / 2 : 0
@@ -853,9 +1112,8 @@ export class CityGame {
 
   private buildPeople() {
     const r = rng(21)
-    const skins = [0x8d5f42, 0xa8764f, 0xc49a74, 0x6f4a33]
     for (const p of this.city.people) {
-      const fig = makeFigure(p.color, skins[p.id % skins.length], p.role === 'caller' ? AMBER : null)
+      const fig = makeFigure(lookOf(p), { screen: p.role === 'caller' ? 0xffc46b : 0xbfe6ff })
       this.scene.add(fig.group)
       let x: number
       let z: number
@@ -871,7 +1129,7 @@ export class CityGame {
         x = a.x + (b.x - a.x) * t
         z = a.z + (b.z - a.z) * t
       }
-      const n: Npc = { p, x, z, from, to, side: (r() - 0.5) * 1.6, phase: r() * 6.28, fig }
+      const n: Npc = { p, x, z, from, to, side: (r() - 0.5) * 1.3, phase: r() * 6.28, fig }
       if (p.role === 'caller') {
         n.marker = new THREE.Mesh(new THREE.OctahedronGeometry(0.28), new THREE.MeshBasicMaterial({ color: AMBER, fog: false }))
         n.marker.visible = false
@@ -885,39 +1143,101 @@ export class CityGame {
 
   private buildCars() {
     const r = rng(33)
-    const colors = [0xb23a48, 0xd8dde6, 0x2f6690, 0xe0a030, 0x3a3f4b, 0x4c956c]
-    for (let i = 0; i < 16; i++) {
+    const colors = [0x8e1f2c, 0xc9ced6, 0x1d4766, 0xb8bcc2, 0x22262e, 0x5a6b3a, 0xe8e6df]
+    const lightMap = canvasTexture(64, 128, (g) => {
+      const q = g.createRadialGradient(32, 128, 4, 32, 118, 116)
+      q.addColorStop(0, 'rgba(255,240,205,0.75)')
+      q.addColorStop(1, 'rgba(255,235,200,0)')
+      g.fillStyle = q
+      g.beginPath()
+      g.moveTo(20, 128)
+      g.lineTo(0, 0)
+      g.lineTo(64, 0)
+      g.lineTo(44, 128)
+      g.fill()
+    })
+    const beamMat = new THREE.MeshBasicMaterial({ map: lightMap, transparent: true, opacity: 0.42, depthWrite: false, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -4 })
+    const beamGeo = new THREE.PlaneGeometry(5, 11).rotateX(-Math.PI / 2).rotateY(Math.PI).translate(0, 0.03, 7.4)
+    const kinds: CarKind[] = ['sedan', 'auto', 'hatch', 'sedan', 'auto', 'hatch', 'sedan']
+    for (let i = 0; i < 18; i++) {
       const axis = i % 2 ? 'x' : 'z'
-      const dir = r() < 0.5 ? 1 : -1
-      const mesh = makeCar(colors[i % colors.length])
-      mesh.rotation.y = axis === 'x' ? (dir * Math.PI) / 2 : dir > 0 ? 0 : Math.PI
-      this.scene.add(mesh)
-      const cruise = 8 + r() * 4
-      this.traffic.push({ axis, road: Math.floor(r() * (GRID + 1)), dir, at: (r() - 0.5) * SIZE, cruise, v: cruise, mesh })
+      const kind = kinds[i % kinds.length]
+      const car = makeCar(kind === 'auto' ? 0x1f5c34 : colors[i % colors.length], kind)
+      const beam = new THREE.Mesh(beamGeo, beamMat)
+      car.group.add(beam)
+      const cruise = kind === 'auto' ? 7 + r() * 1.5 : 8.5 + r() * 4
+      // Keep a car's length and more between neighbours in the same lane.
+      let road = 0
+      let dir: 1 | -1 = 1
+      let at = 0
+      for (let k = 0; k < 40; k++) {
+        road = Math.floor(r() * (GRID + 1))
+        dir = r() < 0.5 ? 1 : -1
+        at = (r() - 0.5) * SIZE
+        if (!this.traffic.some((t) => t.axis === axis && t.road === road && t.dir === dir && Math.abs(t.at - at) < 20)) break
+      }
+      const t: Traffic = { axis, road, dir, at, cruise, v: cruise, car, beam }
+      car.group.rotation.y = heading(t)
+      this.scene.add(car.group)
+      this.traffic.push(t)
     }
     // Cars you can take, parked at kerbs. The first is yours, next to the start.
     const spots: [number, number][] = [[3, 3], [1, 2], [5, 2], [2, 5], [4, 4], [1, 5], [5, 5]]
     spots.forEach(([i, k], n) => {
-      const mesh = makeCar(n === 0 ? 0x14b8d4 : 0x6c7a96)
-      const c: ParkedCar = { x: roadCenter(i) + ROAD / 2 - 1.3, z: roadCenter(k) + ROAD / 2 + 9, h: 0, v: 0, mesh }
-      mesh.position.set(c.x, 0, c.z)
-      this.scene.add(mesh)
+      const car = makeCar(n === 0 ? 0x0f8fa8 : [0x7a8290, 0x8a2f22, 0x37506e][n % 3], n % 2 ? 'hatch' : 'sedan')
+      const c: ParkedCar = { x: roadCenter(i) + ROAD / 2 - 1.3, z: roadCenter(k) + ROAD / 2 + 9, h: 0, v: 0, car }
+      car.group.position.set(c.x, 0, c.z)
+      car.brake.visible = false
+      this.scene.add(car.group)
       this.cars.push(c)
     })
+    // Soft contact shadows under people and cars.
+    const soft = canvasTexture(64, 64, (g) => {
+      const q = g.createRadialGradient(32, 32, 2, 32, 32, 32)
+      q.addColorStop(0, 'rgba(0,0,0,0.72)')
+      q.addColorStop(0.45, 'rgba(0,0,0,0.42)')
+      q.addColorStop(1, 'rgba(0,0,0,0)')
+      g.fillStyle = q
+      g.fillRect(0, 0, 64, 64)
+    })
+    const m = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: soft, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3 }), this.npcs.length + 1 + this.cars.length + this.traffic.length)
+    m.frustumCulled = false
+    m.renderOrder = 1
+    this.scene.add(m)
+    this.shadows = m
   }
 
   private buildRain() {
     const r = rng(3)
-    const pos = new Float32Array(500 * 6)
-    for (let i = 0; i < pos.length; i += 6) {
-      pos[i] = pos[i + 3] = (r() - 0.5) * 46
-      pos[i + 1] = r() * 24
-      pos[i + 4] = pos[i + 1] + 0.55
-      pos[i + 2] = pos[i + 5] = (r() - 0.5) * 46
+    const N = 900
+    const seed = new Float32Array(N * 6)
+    const end = new Float32Array(N * 2)
+    for (let i = 0; i < N; i++) {
+      const p = [r() * 40, r() * 18, r() * 40]
+      seed.set([...p, ...p], i * 6)
+      end[i * 2 + 1] = 1
     }
     const geo = new THREE.BufferGeometry()
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
-    this.rain = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x9db7e0, transparent: true, opacity: 0.28 }))
+    geo.setAttribute('position', new THREE.BufferAttribute(seed, 3))
+    geo.setAttribute('tip', new THREE.BufferAttribute(end, 1))
+    // Drops live in the world, not on the camera, so running through them looks right.
+    const mat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: { uTime: { value: 0 }, uAt: { value: new THREE.Vector3() } },
+      vertexShader: `
+        attribute float tip; uniform float uTime; uniform vec3 uAt; varying float vA;
+        void main() {
+          vec3 p = position;
+          p.xz = mod(p.xz - uAt.xz, 40.0) - 20.0;
+          p.y = mod(p.y - uTime * 15.0, 18.0) + tip * 0.42;
+          p.x += tip * 0.03;
+          vA = (1.0 - tip) * 0.34 * (1.0 - smoothstep(9.0, 20.0, length(p.xz)));
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+        }`,
+      fragmentShader: 'varying float vA; void main(){ gl_FragColor = vec4(0.62, 0.72, 0.9, vA); }',
+    })
+    this.rain = new THREE.LineSegments(geo, mat)
     this.rain.frustumCulled = false
     this.scene.add(this.rain)
   }
@@ -925,20 +1245,32 @@ export class CityGame {
   resize() {
     const w = this.canvas.clientWidth || 1
     const h = this.canvas.clientHeight || 1
+    // Spend a fixed number of pixels, so a big window does not mean a slow game.
+    const budget = [0.8, 1.2, 1.1, 1.8, 4][this.level] * 1e6
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5, Math.sqrt(budget / Math.max(1, w * h))))
     this.renderer.setSize(w, h, false)
+    this.composer?.setPixelRatio(this.renderer.getPixelRatio())
+    this.composer?.setSize(w, h)
     this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
   }
 
   dispose() {
+    this.disposed = true
     this.sweep?.kill()
     cancelAnimationFrame(this.raf)
     this.scene.traverse((o) => {
       const m = o as THREE.Mesh
       m.geometry?.dispose()
       const mats = Array.isArray(m.material) ? m.material : m.material ? [m.material] : []
-      mats.forEach((x) => x.dispose())
+      mats.forEach((x) => {
+        ;(x as THREE.MeshBasicMaterial).map?.dispose()
+        x.dispose()
+      })
     })
+    this.scenery.dispose()
+    this.composer?.dispose()
+    this.envMap?.dispose()
     this.renderer.dispose()
   }
 }
@@ -958,62 +1290,21 @@ function turnTo(a: number, b: number, step: number) {
   return a + d * Math.min(1, step)
 }
 
-const G = {
-  torso: new THREE.CapsuleGeometry(0.25, 0.4, 4, 10).scale(1.12, 1, 0.8),
-  head: new THREE.SphereGeometry(0.19, 10, 8),
-  hair: new THREE.SphereGeometry(0.205, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.55),
-  leg: new THREE.BoxGeometry(0.17, 0.78, 0.2).translate(0, -0.39, 0),
-  arm: new THREE.BoxGeometry(0.13, 0.62, 0.14).translate(0, -0.29, 0),
-  phone: new THREE.BoxGeometry(0.09, 0.17, 0.03),
-}
+const heading = (t: { axis: 'x' | 'z'; dir: 1 | -1 }) => (t.axis === 'x' ? (t.dir * Math.PI) / 2 : t.dir > 0 ? 0 : Math.PI)
 
-function makeFigure(cloth: number, skin: number, phone: number | null): Figure {
-  const group = new THREE.Group()
-  const top = new THREE.MeshLambertMaterial({ color: cloth })
-  const trousers = new THREE.MeshLambertMaterial({ color: 0x3a4052 })
-  const skinM = new THREE.MeshLambertMaterial({ color: skin })
-  const add = (g: THREE.BufferGeometry, m: THREE.Material, x: number, y: number, z = 0, parent: THREE.Object3D = group) => {
-    const o = new THREE.Mesh(g, m)
-    o.position.set(x, y, z)
-    parent.add(o)
-    return o
-  }
-  add(G.torso, top, 0, 1.17)
-  add(G.head, skinM, 0, 1.68)
-  add(G.hair, new THREE.MeshLambertMaterial({ color: 0x15131a }), 0, 1.7)
-  const legL = add(G.leg, trousers, -0.12, 0.8)
-  const legR = add(G.leg, trousers, 0.12, 0.8)
-  const armL = add(G.arm, top, -0.32, 1.44)
-  armL.rotation.z = -0.08
-  const armR = add(G.arm, top, 0.32, 1.44)
-  if (phone !== null) add(G.phone, new THREE.MeshBasicMaterial({ color: phone }), 0, -0.62, 0.08, armR)
-  return { group, legL, legR, armR }
-}
-
-function animate(f: Figure, phase: number, amount: number) {
-  f.legL.rotation.x = Math.sin(phase) * amount
-  f.legR.rotation.x = -Math.sin(phase) * amount
-}
-
-function makeCar(color: number) {
-  const g = new THREE.Group()
-  const add = (w: number, h: number, d: number, x: number, y: number, z: number, m: THREE.Material) => {
-    const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m)
-    o.position.set(x, y, z)
-    g.add(o)
-  }
-  const paint = new THREE.MeshLambertMaterial({ color })
-  const glass = new THREE.MeshLambertMaterial({ color: 0x18202e })
-  const tyre = new THREE.MeshLambertMaterial({ color: 0x101216 })
-  add(1.85, 0.6, 4.1, 0, 0.62, 0, paint)
-  add(1.6, 0.55, 2.1, 0, 1.18, -0.25, glass)
-  add(1.62, 0.08, 1.9, 0, 1.48, -0.25, paint)
-  for (const x of [-0.86, 0.86]) for (const z of [-1.3, 1.3]) add(0.24, 0.62, 0.62, x, 0.31, z, tyre)
-  const front = new THREE.MeshBasicMaterial({ color: 0xfff3d0 })
-  const back = new THREE.MeshBasicMaterial({ color: 0xff2436 })
-  for (const x of [-0.62, 0.62]) {
-    add(0.4, 0.18, 0.06, x, 0.68, 2.06, front)
-    add(0.4, 0.16, 0.06, x, 0.72, -2.06, back)
-  }
-  return g
+/** Pushes a point out of a car's footprint, whichever side is nearest. */
+function pushOutOfCar(p: { x: number; z: number }, cx: number, cz: number, h: number, pad: number) {
+  const dx = p.x - cx
+  const dz = p.z - cz
+  if (dx * dx + dz * dz > 12) return p
+  const s = Math.sin(h)
+  const c = Math.cos(h)
+  let side = dx * c - dz * s
+  let along = dx * s + dz * c
+  const hw = 0.95 + pad
+  const hl = 2.15 + pad
+  if (Math.abs(side) >= hw || Math.abs(along) >= hl) return p
+  if (hw - Math.abs(side) < hl - Math.abs(along)) side = Math.sign(side || 1) * hw
+  else along = Math.sign(along || 1) * hl
+  return { x: cx + side * c + along * s, z: cz - side * s + along * c }
 }
