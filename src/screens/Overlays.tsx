@@ -1,40 +1,10 @@
-import { Home, Play, RotateCcw, Settings as Cog, BookOpen, Skull, Search, Shield, Target } from 'lucide-react'
+import { Home, Play, RotateCcw, Settings as Cog, BookOpen, Skull } from 'lucide-react'
 import { useState } from 'react'
 import { CineButton, Modal } from '../components/ui'
-import { DIFFICULTIES } from '../data/meta'
-import type { Difficulty } from '../game/types'
 import type { Settings } from '../game/storage'
 import { useSettings } from '../settings'
 
-export function DifficultyModal({ open, onClose, onPick, hasSave }: { open: boolean; onClose: () => void; onPick: (d: Difficulty) => void; hasSave: boolean }) {
-  const icons = { rookie: Shield, detective: Search, cybercop: Target }
-  return (
-    <Modal open={open} onClose={onClose} title="Choose difficulty" wide>
-      {hasSave && <p className="mb-4 rounded-lg border border-amber/40 bg-amber/10 p-3 text-sm text-amber">Starting a new game replaces your saved game.</p>}
-      <div className="grid gap-3 md:grid-cols-3">
-        {(Object.keys(DIFFICULTIES) as Difficulty[]).map((d) => {
-          const D = DIFFICULTIES[d]
-          const Icon = icons[d]
-          return (
-            <button
-              key={d}
-              type="button"
-              onClick={() => onPick(d)}
-              className="group flex flex-col items-start justify-start rounded-2xl border border-white/12 bg-black/40 p-5 text-left transition hover:-translate-y-1 hover:border-alert/70 hover:bg-alert/5"
-            >
-              <Icon size={28} className="text-alert" />
-              <div className="mt-3 font-display text-3xl tracking-wider">{D.label}</div>
-              <div className="font-mono text-xs uppercase tracking-widest text-cyan">{D.tag}</div>
-              <p className="mt-2 text-sm text-white/70">{D.desc}</p>
-            </button>
-          )
-        })}
-      </div>
-    </Modal>
-  )
-}
-
-export function SettingsModal({ open, onClose, onResetAll }: { open: boolean; onClose: () => void; onResetAll: () => void }) {
+export function SettingsModal({ open, onClose, onResetAll, allOpen, onAllOpen }: { open: boolean; onClose: () => void; onResetAll: () => void; allOpen: boolean; onAllOpen: (v: boolean) => void }) {
   const { settings, update } = useSettings()
   const [confirm, setConfirm] = useState(false)
   return (
@@ -86,10 +56,17 @@ export function SettingsModal({ open, onClose, onResetAll }: { open: boolean; on
             ))}
           </div>
         </div>
+        <label className="flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-white/10 bg-black/30 p-3.5">
+          <span>
+            <span className="block font-semibold">Open every night</span>
+            <span className="text-sm text-white/65">Play any night without finishing the one before it.</span>
+          </span>
+          <input type="checkbox" checked={allOpen} onChange={(e) => onAllOpen(e.target.checked)} className="h-6 w-6 accent-[#ffb35c]" />
+        </label>
         <div className="rounded-xl border border-alert/30 bg-alert/5 p-3.5">
           {!confirm ? (
             <button type="button" onClick={() => setConfirm(true)} className="text-sm text-alert underline">
-              Erase saved game and achievements…
+              Erase saved night, story progress and achievements…
             </button>
           ) : (
             <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -116,28 +93,52 @@ export function SettingsModal({ open, onClose, onResetAll }: { open: boolean; on
 }
 
 export function HowToModal({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const steps = [
-    ['Move', 'WASD to walk, Shift to run, mouse to look. Press E next to a parked car to drive it. Space is the handbrake.'],
-    ['Scan', 'Put the dot on anyone to see who they are and what they are doing.'],
-    ['Cut scam calls', 'A red beam marks a victim on the phone with a scammer. Get close, aim, press F and finish the hack before they pay.'],
-    ['Find the scammers', 'Hack street cameras (F) to mark nearby callers on your map. Clone a caller’s phone to learn which ring they work for.'],
-    ['Take the ring down', 'Enough leads reveal a hideout with a cyan beam. Breach its server and that ring never calls anyone again.'],
-    ['Win the night', 'Take down enough rings before the city loses too much money. If a hack fails you can try again, but victims lose time.'],
+  const groups: [string, [string, string][]][] = [
+    [
+      'Getting around',
+      [
+        ['Move', 'WASD to walk, Shift to run, mouse to look. E gets you in and out of a parked car, Space is the handbrake.'],
+        ['Find your way', 'The amber marker is the next thing to do. Tab opens the map, your side jobs and your rank.'],
+        ['Use anything', 'Put the dot on a person or a thing to see what it is, then press F.'],
+      ],
+    ],
+    [
+      'Your phone',
+      [
+        ['Cut calls', 'A red beam is somebody talking to a scammer. Get close, aim, press F and join the circuit before they pay.'],
+        ['Cameras and callers', 'Hacked cameras put callers on your map. Clone a caller’s phone to learn where the ring works.'],
+        ['Hideouts', 'Breach the server at the cyan beam and that ring never calls again.'],
+        ['Street hacks', 'Signals, billboards, power boxes and car alarms use battery bars. Bars come back slowly, or all at once at a tea stall.'],
+      ],
+    ],
+    [
+      'Trouble',
+      [
+        ['Guards', 'They see about 24 metres, and 9 in a blackout. Break their line of sight, jam an earpiece, set off a car alarm, or get in a car.'],
+        ['Following', 'Stay between 9 and 40 metres. When he looks back, get behind something.'],
+        ['Chases', 'Stay within 30 metres and your phone jams the engine. Ramming helps, and so does turning his signal red.'],
+        ['Losing the night', 'The city can only lose so much money. A failed step starts again; a lost night starts from the first mission.'],
+      ],
+    ],
   ]
   return (
     <Modal open={open} onClose={onClose} title="How to play">
-      <ol className="space-y-3">
-        {steps.map(([t, d], i) => (
-          <li key={t} className="flex gap-3">
-            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-alert font-display text-xl">{i + 1}</span>
-            <span>
-              <span className="block font-semibold">{t}</span>
-              <span className="text-white/70">{d}</span>
-            </span>
-          </li>
+      <div className="space-y-5">
+        {groups.map(([name, items]) => (
+          <section key={name}>
+            <h3 className="font-display text-2xl leading-none text-sodium">{name}</h3>
+            <dl className="mt-2 space-y-2">
+              {items.map(([t, d]) => (
+                <div key={t}>
+                  <dt className="font-semibold">{t}</dt>
+                  <dd className="text-white/75">{d}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
         ))}
-      </ol>
-      <p className="mt-4 font-mono text-xs text-white/50">Keys: WASD move · Shift run · F hack · E car · Tab map · M mute · Esc pause. In a hack: click nodes, or arrows and Space. On a phone, use the on-screen stick and buttons and drag to look. The night saves as you play.</p>
+        <p className="text-sm text-white/65">In a circuit, click the nodes, or use the arrow keys and Space. M mutes and Esc pauses. On a phone, use the stick and buttons on screen and drag to look around. The night saves as you play.</p>
+      </div>
     </Modal>
   )
 }

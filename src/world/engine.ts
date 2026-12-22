@@ -9,16 +9,22 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
+import type { Sfx } from '../audio/sound'
+import { NIGHTS } from '../data/nights'
 import { RINGS } from '../data/rings'
-import type { Difficulty } from '../game/types'
-import { BLOCK, GRID, HALF, ROAD, SIZE, blockMin, collide, makeCity, rng, roadCenter, type City, type Person } from './city'
+import { Cast, DARK_RADIUS } from './cast'
+import { BLOCK, GRID, HALF, ROAD, SIZE, blockMin, collide, rng, roadCenter, type City, type Person, type Vec2 } from './city'
 import { driveWheels, makeCar, type CarKind, type CarMesh } from './cars'
 import { animate, lookOf, makeFigure, PLAYER_LOOK, setDetail, type Figure } from './figure'
-import { canvasTexture, smooth } from './geo'
+import { canvasTexture, mergeColoured, smooth } from './geo'
+import { MOODS, type Mood } from './moods'
+import { CITY, METRO_Z, PLACES, STATION, placeAt } from './places'
+import { BOARD_Y, buildProps, type Props } from './props'
 import { FOG, buildScenery, type Post, type Scenery } from './scenery'
-import { CITY_DIFF, breachHideout, hackCaller, hackCamera, newWorld, resolveVictim, tickWorld, type WorldState } from './rules'
+import { CITY_DIFF, breachHideout, hackCaller, hackCamera, perksOf, resolveVictim, tickWorld, type WorldState } from './rules'
+import { COST, canAfford, caught, currentStep, ram, storyEvent, storyTick, streetHack, timeLeft, type StreetHack } from './story'
 
-export type TargetKind = 'victim' | 'caller' | 'citizen' | 'camera' | 'hideout'
+export type TargetKind = 'victim' | 'caller' | 'citizen' | 'camera' | 'hideout' | 'atm' | 'poster' | 'board' | 'power' | 'signal' | 'stall' | 'dog' | 'guard' | 'alarm' | 'runner' | 'actor'
 
 export interface Target {
   kind: TargetKind
@@ -27,6 +33,9 @@ export interface Target {
   victimId?: number
   camId?: string
   ringId?: string
+  /** For street hacks: what it is called in the rules. */
+  hack?: StreetHack
+  hackId?: string
   title: string
   sub: string
   fact: string
@@ -53,7 +62,24 @@ export interface VictimHud {
   face?: string
 }
 
+/** Where the current objective is on screen. */
+export interface GoalHud {
+  /** 0 to 1 across and down the screen, clamped to the edges. */
+  sx: number
+  sy: number
+  /** Off screen: point an arrow this way (degrees clockwise from up). */
+  arrow: number | null
+  dist: number
+}
+
 export interface Hud {
+  goal: GoalHud | null
+  /** Seconds left on the current step, if it has a limit. */
+  timeLeft: number | null
+  /** What the person being followed is doing. */
+  tail: { dist: number; looking: boolean } | null
+  /** Guards know where you are. */
+  hunted: boolean
   world: WorldState
   target: Target | null
   victims: VictimHud[]
@@ -163,26 +189,45 @@ export class CityGame {
   private beams: THREE.Object3D[] = []
   private rain: THREE.LineSegments<THREE.BufferGeometry, THREE.ShaderMaterial> | null = null
   private target: Target | null = null
+  private props: Props
+  private cast: Cast
+  private mood: Mood
+  private sky = { hemi: new THREE.HemisphereLight(), moon: new THREE.DirectionalLight() }
+  private goalMark: THREE.Object3D
+  private goal: (Vec2 & { y: number }) | null = null
+  private flashAt = 4
+  private rammed = -9
+  private police: { x: number; z: number; h: number; id: string; car: CarMesh; blue: THREE.Mesh; red: THREE.Mesh }[] = []
+  /** Cars that stand in the way this frame, besides moving traffic. */
+  private solids: { x: number; z: number; h: number }[] = []
+  private sellers: { fig: Figure; x: number; z: number }[] = []
+  private umbrellas: THREE.InstancedMesh | null = null
+  private carried: Npc[] = []
+  private alarms = new Map<ParkedCar, number>()
+  private seen = { hunted: false, tail: null as Hud['tail'] }
+  private play: (s: Sfx) => void
+  private flashes = false
 
   constructor(
     private canvas: HTMLCanvasElement,
-    difficulty: Difficulty,
+    world: WorldState,
     private onHud: (h: Hud) => void,
-    opts: { reducedMotion?: boolean; quality?: Quality; seed?: number; onReady?: () => void; resume?: { world: WorldState; x: number; z: number } } = {},
+    opts: { reducedMotion?: boolean; quality?: Quality; onReady?: () => void; onSound?: (s: Sfx) => void; resume?: { x: number; z: number } } = {},
   ) {
+    this.play = opts.onSound ?? (() => {})
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' })
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
     this.renderer.toneMappingExposure = 1.25
     this.renderer.shadowMap.enabled = true
     this.renderer.shadowMap.type = THREE.PCFShadowMap
-    this.city = makeCity(7)
+    this.city = CITY
     this.names = Object.fromEntries(this.city.people.map((p) => [p.id, p.name]))
-    this.world = newWorld(difficulty, opts.seed ?? Math.floor(Math.random() * 1e9))
-    if (opts.resume) {
-      this.world = opts.resume.world
-      this.px = opts.resume.x
-      this.pz = opts.resume.z
-    }
+    this.world = world
+    const story = world.mode === 'story'
+    const start = story ? placeAt(`corner:${NIGHTS[world.night].start}`) : { x: this.px, z: this.pz }
+    this.px = opts.resume?.x ?? start.x
+    this.pz = opts.resume?.z ?? start.z
+    this.mood = MOODS[story ? NIGHTS[world.night].mood : 'night']
     this.scene.background = new THREE.Color(FOG)
     this.scene.fog = new THREE.FogExp2(FOG, 0.0058)
     this.scenery = buildScenery(this.scene, this.city)
@@ -193,7 +238,17 @@ export class CityGame {
     this.buildDoors()
     this.buildPeople()
     this.buildCars()
-    if (!opts.reducedMotion) this.buildRain()
+    this.props = buildProps(this.scene, this.city, PLACES)
+    this.posts.push(...this.props.posts)
+    this.cast = new Cast(this.scene, (ax, az, bx, bz) => !this.wallBetween(ax, az, bx, bz), (x, z) => this.groundAt(x, z))
+    this.cast.boxes = Object.fromEntries(PLACES.boxes.map((b) => [b.id, b]))
+    this.goalMark = this.beam(AMBER, 34)
+    this.buildSellers()
+    this.scenery.setMood(this.mood)
+    if (this.mood.rain) this.buildUmbrellas()
+    if (!opts.reducedMotion && this.mood.rain) this.buildRain()
+    this.flashes = !opts.reducedMotion && this.mood.lightning
+    this.syncPolice()
 
     this.player = makeFigure(PLAYER_LOOK, { screen: CYAN, pack: true })
     this.player.near[1].name = 'player-head'
@@ -240,7 +295,7 @@ export class CityGame {
   }
   look(dx: number, dy: number) {
     this.yaw -= dx * 0.0026
-    this.pitch = Math.max(-0.25, Math.min(0.85, this.pitch + dy * 0.0022))
+    this.pitch = Math.max(this.driving ? -0.25 : -0.8, Math.min(0.85, this.pitch + dy * 0.0022))
     this.lookedAt = this.time
   }
   skipSweep() {
@@ -278,6 +333,7 @@ export class CityGame {
     this.driving = c
     this.player.group.visible = false
     this.yaw = c.h + Math.PI
+    this.pitch = Math.max(-0.1, this.pitch)
   }
 
   private nearestCar() {
@@ -297,19 +353,56 @@ export class CityGame {
 
   finishHack(t: Target, ok: boolean) {
     const w = this.world
-    if (t.kind === 'victim' && t.victimId !== undefined) this.world = resolveVictim(w, t.victimId, ok, t.title)
-    else if (t.kind === 'caller' && t.personId !== undefined && t.ringId) this.world = hackCaller(w, t.personId, t.ringId, ok)
-    else if (t.kind === 'hideout' && t.ringId) this.world = breachHideout(w, t.ringId, ok)
+    if (t.kind === 'victim' && t.victimId !== undefined) {
+      this.world = resolveVictim(w, t.victimId, ok, t.title)
+      if (ok) this.world = storyEvent(this.world, 'cut', String(t.victimId))
+    } else if (t.kind === 'caller' && t.personId !== undefined && t.ringId) {
+      this.world = hackCaller(w, t.personId, t.ringId, ok)
+      if (ok) this.world = storyEvent(this.world, 'clone', String(t.personId), t.ringId)
+    } else if (t.kind === 'hideout' && t.ringId) {
+      this.world = breachHideout(w, t.ringId, ok)
+      if (ok) this.world = storyEvent(this.world, 'breach', t.ringId, t.ringId)
+      this.syncPolice()
+    }
     this.pushHud()
+  }
+
+  /** Everything that happens at once, without a circuit to solve. Returns false if there was not enough battery. */
+  use(t: Target): boolean {
+    if (t.kind === 'camera') {
+      this.tapCamera(t)
+      return true
+    }
+    if (t.kind === 'runner') {
+      this.world = storyEvent(this.world, 'collect', 'runner')
+      this.play('pickup')
+      this.pushHud()
+      return true
+    }
+    if (!t.hack || !t.hackId) return false
+    if (!canAfford(this.world, t.hack)) return false
+    const before = this.world
+    this.world = streetHack(before, t.hack, t.hackId)
+    if (this.world === before) return false
+    this.play(({ skimmer: 'pickup', poster: 'peel', board: 'glitch', warn: 'clue', dog: 'bark', chai: 'success', signal: 'clue', alarm: 'alarm', power: 'powerdown', jam: 'buzz', sim: 'pickup' } as const)[t.hack])
+    if (t.hack === 'jam') this.cast.jam(Number(t.hackId), this.world.t + 7)
+    if (t.hack === 'alarm') {
+      const c = this.cars[Number(t.hackId)]
+      this.alarms.set(c, this.time + 7)
+      this.cast.lure(c)
+    }
+    if (t.hack === 'power') this.cast.lure(PLACES.boxes.find((b) => b.id === t.hackId)!)
+    this.pushHud()
+    return true
   }
 
   /** Cameras are instant: no puzzle. */
   tapCamera(t: Target) {
     const cam = this.city.cameras.find((c) => c.id === t.camId)
     if (!cam) return
-    const R = CITY_DIFF[this.world.difficulty].camRadius
+    const R = CITY_DIFF[this.world.difficulty].camRadius * perksOf(this.world).cameras
     const seen = this.npcs.filter((n) => n.p.role === 'caller' && !this.world.busted.includes(n.p.ringId!) && Math.hypot(n.x - cam.x, n.z - cam.z) < R).map((n) => n.p.id)
-    this.world = hackCamera(this.world, cam.id, seen)
+    this.world = storyEvent(hackCamera(this.world, cam.id, seen), 'camera', cam.id)
     this.pushHud()
   }
 
@@ -386,6 +479,8 @@ export class CityGame {
 
   step(dt: number) {
     this.time += dt
+    this.solids = [...this.cars, ...this.police]
+    if (this.cast.solidRunner) this.solids.push(this.cast.solidRunner)
     if (this.driving) this.drive(this.driving, dt)
     else this.moveOnFoot(dt)
     this.moveCrowd(dt)
@@ -398,6 +493,7 @@ export class CityGame {
       })
       .map((n) => n.p.id)
     this.world = tickWorld(this.world, dt, near, this.names)
+    this.playMission(dt)
     this.placeCamera()
     this.updateMarkers(dt)
     this.dress(dt)
@@ -405,6 +501,50 @@ export class CityGame {
     if (this.time - this.hudAt > 0.08 || this.world.over) {
       this.hudAt = this.time
       this.pushHud()
+    }
+  }
+
+  /** Mission characters, places to reach and things to pick up. */
+  private playMission(dt: number) {
+    const me = { x: this.px, z: this.pz, driving: !!this.driving, speed: this.driving ? Math.abs(this.driving.v) : 0 }
+    const sense = this.cast.step(dt, this.world.t, this.world, me, this.camera.position)
+    const c = this.cast.courier
+    this.seen = { hunted: sense.hunted, tail: c?.going ? { dist: Math.hypot(c.x - this.px, c.z - this.pz), looking: c.looking } : null }
+    if (this.world.over) return
+    if (sense.caught) {
+      this.world = caught(this.world)
+      this.play('fail')
+      // You come round on a corner well away from them.
+      const guards = this.cast.guards
+      const safe = this.city.waypoints
+        .filter((q) => guards.every((g) => Math.hypot(g.x - q.x, g.z - q.z) > 55))
+        .sort((a, b) => Math.hypot(a.x - this.px, a.z - this.pz) - Math.hypot(b.x - this.px, b.z - this.pz))[0]
+      if (safe) {
+        this.px = safe.x
+        this.pz = safe.z
+      }
+      return
+    }
+    this.world = storyTick(this.world, dt, sense)
+    // Loose SIM cards and dumped boxes: walk or drive over them.
+    const reach = this.driving ? 3 : 1.7
+    for (const q of PLACES.sims) if (!this.world.sims.includes(q.id) && Math.hypot(q.x - this.px, q.z - this.pz) < reach) {
+      this.world = streetHack(this.world, 'sim', q.id)
+      this.play('pickup')
+    }
+    for (const q of this.cast.finds) if (!this.world.story?.done.includes(q.id) && Math.hypot(q.x - this.px, q.z - this.pz) < reach) {
+      this.world = storyEvent(this.world, 'collect', q.id)
+      this.play('pickup')
+    }
+    const step = currentStep(this.world)?.step
+    if (step?.at && (step.do === 'goto' || step.do === 'lift' || step.do === 'drop')) {
+      const p = placeAt(step.at)
+      const d = Math.hypot(p.x - this.px, p.z - this.pz)
+      const here = step.do === 'goto' ? d < (me.driving ? 11 : 4.5) : me.driving && me.speed < 3 && d < (step.do === 'lift' ? 8.5 : 14)
+      if (here) {
+        this.world = storyEvent(this.world, step.do, step.at)
+        this.play('clue')
+      }
     }
   }
 
@@ -421,13 +561,13 @@ export class CityGame {
     const { x, y } = this.axis()
     const len = Math.hypot(x, y)
     if (len > 0.1) {
-      const speed = (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || Math.hypot(this.stick.x, this.stick.y) > 0.9 ? 9.5 : 5) * Math.min(1, len)
+      const speed = (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || Math.hypot(this.stick.x, this.stick.y) > 0.9 ? 9.5 * perksOf(this.world).run : 5) * Math.min(1, len)
       const s = Math.sin(this.yaw)
       const c = Math.cos(this.yaw)
       const mx = (-s * y + c * x) / len
       const mz = (-c * y - s * x) / len
       let next = { x: this.px + mx * speed * dt, z: this.pz + mz * speed * dt }
-      for (const o of this.cars) next = pushOutOfCar(next, o.x, o.z, o.h, 0.35)
+      for (const o of this.solids) next = pushOutOfCar(next, o.x, o.z, o.h, 0.35)
       for (const t of this.traffic) {
         const q = this.trafficPos(t)
         next = pushOutOfCar(next, q.x, q.z, heading(t), 0.35)
@@ -468,7 +608,15 @@ export class CityGame {
     c.h -= Math.max(-1, Math.min(1, steer)) * 2.1 * grip * Math.sign(c.v || 1) * dt
     const want = { x: c.x + Math.sin(c.h) * c.v * dt, z: c.z + Math.cos(c.h) * c.v * dt }
     let next: { x: number; z: number } = want
-    for (const o of [...this.cars.filter((q) => q !== c), ...this.traffic.map((t) => this.trafficPos(t))]) next = pushOut(next, o, 2.7)
+    for (const o of [...this.solids.filter((q) => q !== c), ...this.traffic.map((t) => this.trafficPos(t))]) next = pushOut(next, o, 2.7)
+    const prey = this.cast.solidRunner
+    if (prey && !prey.stopped && Math.hypot(prey.x - want.x, prey.z - want.z) < 2.75 && Math.abs(c.v) > 4 && this.time - this.rammed > 1.1) {
+      this.rammed = this.time
+      this.world = ram(this.world)
+      prey.v *= 0.55
+      c.v *= 0.7
+      this.play('crash')
+    }
     for (const o of this.posts) next = pushOut(next, o, o.r + 1)
     next = collide(this.city, next, 1.35)
     if (Math.hypot(next.x - want.x, next.z - want.z) > 0.02) c.v *= Math.max(0, 1 - 6 * dt)
@@ -519,7 +667,7 @@ export class CityGame {
         n.fig.group.rotation.y = turnTo(n.fig.group.rotation.y, Math.atan2(dx, dz), dt * 6)
         // People step out of the way of the player and the player's car.
         let free = pushOut(n, { x: this.px, z: this.pz }, this.driving ? 2.4 : 0.7)
-        for (const o of this.cars) free = pushOutOfCar(free, o.x, o.z, o.h, 0.35)
+        for (const o of this.solids) free = pushOutOfCar(free, o.x, o.z, o.h, 0.35)
         for (const t of this.traffic) {
           const q = this.trafficPos(t)
           free = pushOutOfCar(free, q.x, q.z, heading(t), 0.3)
@@ -547,9 +695,13 @@ export class CityGame {
       let gap = 99
       const check = (o: { x: number; z: number }) => {
         const a = along(o)
-        if (a > 0 && a < 14 && across(o) < 2.4) gap = Math.min(gap, a)
+        // Two cars side by side need 1.9 m: one parked at the kerb is clear of the lane.
+        if (a > 0 && a < 14 && across(o) < 2.1) gap = Math.min(gap, a)
       }
-      check({ x: this.px, z: this.pz })
+      // Somebody pressed against its side does not hold a car up, only somebody in front of it.
+      const beside = (o: { x: number; z: number }) => along(o) < 2.4 && across(o) > 1.15
+      const me = { x: this.px, z: this.pz }
+      if (this.driving || !beside(me)) check(me)
       for (const o of this.traffic) {
         if (o === t) continue
         if (o.axis === t.axis) {
@@ -561,11 +713,20 @@ export class CityGame {
           if (a > 6 && a < 15 && Math.abs(q.x - p.x) < 13) gap = Math.min(gap, a - 3)
         }
       }
-      for (const c of this.cars) check(c)
+      for (const c of this.solids) check(c)
       // Stop for people on the crossing.
       for (const n of this.npcs) {
         const a = along(n)
-        if (a > 0 && a < 12 && across(n) < 1.9 && n.fig.group.visible) gap = Math.min(gap, a + 1.5)
+        if (a > 0 && a < 12 && across(n) < 1.9 && n.fig.group.visible && !beside(n)) gap = Math.min(gap, a + 1.5)
+      }
+      // Give way to the runner, and stop where the signals have been turned red.
+      const runner = this.cast.solidRunner
+      if (runner && runner.v > 1 && Math.hypot(runner.x - p.x, runner.z - p.z) < 17) gap = Math.min(gap, 6)
+      for (const [id, until] of Object.entries(this.world.signals)) {
+        if (until < this.world.t) continue
+        const [i, j] = id.split('-').map(Number)
+        const a = along({ x: roadCenter(i), z: roadCenter(j) })
+        if (a > 8 && a < 24 && across({ x: roadCenter(i), z: roadCenter(j) }) < 5) gap = Math.min(gap, a - 6)
       }
       const want = gap < 7 ? 0 : gap < 14 ? t.cruise * 0.45 : t.cruise
       const before = t.v
@@ -600,7 +761,8 @@ export class CityGame {
     const tz = this.pz - Math.sin(this.yaw) * shoulder
     const ty = drive ? 1.95 : 1.72
     // Pull the camera in when a building is in the way.
-    const max = drive ? 7.6 : 3.3
+    // Looking up at signs, it also comes in close, so it never dips into the ground.
+    const max = drive ? 7.6 : f.y > 0.2 ? Math.min(3.3, (ty - 0.62) / f.y) : 3.3
     let dist = max
     for (let d = 0.3; d <= max; d += 0.2) {
       if (this.solidAt(tx - f.x * d, ty - f.y * d, tz - f.z * d, 0.25)) {
@@ -664,15 +826,20 @@ export class CityGame {
   }
 
   private blocked(x: number, z: number) {
-    const dx = x - this.px
-    const dz = z - this.pz
+    return this.wallBetween(this.px, this.pz, x, z)
+  }
+  private wallBetween(ax: number, az: number, bx: number, bz: number) {
+    const dx = bx - ax
+    const dz = bz - az
     const n = Math.ceil(Math.hypot(dx, dz) / 1.5)
-    for (let i = 1; i < n; i++) if (this.solidAt(this.px + (dx * i) / n, 1.5, this.pz + (dz * i) / n, 0)) return true
+    for (let i = 1; i < n; i++) if (this.solidAt(ax + (dx * i) / n, 1.5, az + (dz * i) / n, 0)) return true
     return false
   }
 
   private findTarget(): Target | null {
     const w = this.world
+    const reach = perksOf(w).reach
+    const step = currentStep(w)?.step
     const dir = new THREE.Vector3()
     this.camera.getWorldDirection(dir)
     const cam = this.camera.position
@@ -696,11 +863,11 @@ export class CityGame {
       const v = w.victims.find((q) => q.personId === p.id)
       const base = { personId: p.id, title: p.name, sub: `${p.age} · ${p.job}`, fact: p.fact }
       if (v) {
-        consider(n.x, 1.6, n.z, 32, 0.2, 0.2, (dist) => ({ ...base, kind: 'victim', key: `v${v.id}`, victimId: v.id, ringId: v.ringId, fact: RINGS.find((r) => r.id === v.ringId)!.pitch, status: `Being scammed right now · ₹${v.amount.toLocaleString('en-IN')} at risk`, tone: 'alert', action: 'Cut the call', dist }))
+        consider(n.x, 1.6, n.z, 32 * reach, 0.2, 0.2, (dist) => ({ ...base, kind: 'victim', key: `v${v.id}`, victimId: v.id, ringId: v.ringId, fact: RINGS.find((r) => r.id === v.ringId)!.pitch, status: `Being scammed right now · ₹${v.amount.toLocaleString('en-IN')} at risk`, tone: 'alert', action: 'Cut the call', dist }))
       } else if (p.role === 'caller') {
         const known = w.hackedCallers.includes(p.id)
         const ring = RINGS.find((r) => r.id === p.ringId)!
-        consider(n.x, 1.6, n.z, 26, 0.14, known ? 0 : 0.08, (dist) => ({
+        consider(n.x, 1.6, n.z, 26 * reach, 0.14, known ? 0 : 0.08, (dist) => ({
           ...base,
           kind: 'caller',
           key: `p${p.id}`,
@@ -710,17 +877,55 @@ export class CityGame {
           action: known ? null : 'Clone phone',
           dist,
         }))
-      } else consider(n.x, 1.6, n.z, 20, 0.09, 0, (dist) => ({ ...base, kind: 'citizen', key: `p${p.id}`, status: 'No threat found', tone: 'plain', action: null, dist }))
+      } else {
+        const told = w.warned.includes(p.id)
+        consider(n.x, 1.6, n.z, 20 * reach, 0.09, 0, (dist) => ({ ...base, kind: 'citizen', key: `p${p.id}`, status: told ? 'Warned. Nobody will fool them tonight' : 'Has not heard about tonight’s scams', tone: told ? 'safe' : 'plain', action: told ? null : 'Send a warning', hack: 'warn', hackId: String(p.id), dist }))
+      }
     }
     for (const c of this.city.cameras) {
       const done = w.hackedCams.includes(c.id)
-      consider(c.x, 5.6, c.z, 34, 0.13, done ? 0 : 0.05, (dist) => ({ kind: 'camera', key: c.id, camId: c.id, title: 'Street camera', sub: 'City network', fact: 'Shows scam callers standing nearby on your map', status: done ? 'Already on your feed' : 'Unlocked port found', tone: done ? 'safe' : 'cyan', action: done ? null : 'Hack camera', dist }))
+      consider(c.x, 5.6, c.z, 34 * reach, 0.13, done ? 0 : 0.05, (dist) => ({ kind: 'camera', key: c.id, camId: c.id, title: 'Street camera', sub: 'City network', fact: 'Shows scam callers standing nearby on your map', status: done ? 'Already on your feed' : 'Unlocked port found', tone: done ? 'safe' : 'cyan', action: done ? null : 'Hack camera', dist }))
     }
     for (const h of this.city.hideouts) {
       if (!w.revealedHideouts.includes(h.ringId) || w.busted.includes(h.ringId)) continue
       const ring = RINGS.find((r) => r.id === h.ringId)!
       consider(h.door.x, 1.6, h.door.z, 9, 0.7, 0.3, (dist) => ({ kind: 'hideout', key: `h${ring.id}`, ringId: ring.id, title: ring.name, sub: `Hideout · ${ring.codename}`, fact: ring.profile[0], status: 'Server room behind this door', tone: 'cyan', action: 'Breach server', dist }))
     }
+
+    // Street things. Each says what it is, what F does and what it costs.
+    const bars = (k: StreetHack) => (COST[k] ? ` · ${COST[k]} bar${COST[k] > 1 ? 's' : ''}` : '')
+    const street = (kind: TargetKind, hack: StreetHack, q: { id: string; x: number; z: number }, y: number, range: number, cone: number, done: boolean, text: { title: string; sub: string; fact: string; ready: string; done: string; action: string }) => {
+      const flat = !canAfford(w, hack)
+      consider(q.x, y, q.z, range, cone, done ? -0.05 : 0.06, (dist) => ({
+        kind, key: `${kind}${q.id}`, hack, hackId: q.id, title: text.title, sub: text.sub, fact: text.fact, dist,
+        status: done ? text.done : flat ? 'Phone battery too low. Wait, or stop for chai' : text.ready,
+        tone: done ? 'safe' : flat ? 'amber' : 'cyan',
+        action: done || flat ? null : text.action + bars(hack),
+      }))
+    }
+    if (!this.driving) {
+      for (const q of PLACES.atms) street('atm', 'skimmer', q, 1.2, 5, 0.5, w.skimmers.includes(q.id), { title: 'Cash machine', sub: 'Kaveri National Bank', fact: 'The card slot is loose, and sticks out more than it should', ready: 'Card skimmer fitted', done: 'Clean. Safe to use', action: 'Pull the skimmer off' })
+      for (const q of PLACES.posters) street('poster', 'poster', q, 1.5, 4.5, 0.5, w.posters.includes(q.id), { title: 'Shop QR code', sub: 'PayNow accepted here', fact: 'A second sticker has been glued over the real code', ready: 'Pays a stranger, not the shop', done: 'The shop’s own code', action: 'Peel the sticker off' })
+      for (const q of PLACES.stalls) street('stall', 'chai', q, 1.4, 4.5, 0.5, w.battery > perksOf(w).battery - 0.2, { title: 'Tea stall', sub: 'Chai ₹10, free charging', fact: 'The best filter gossip in the city', ready: 'Charges your phone while you drink', done: 'Your phone is full', action: 'Stop for chai' })
+      for (const q of PLACES.dogs) street('dog', 'dog', q, 0.5, 3.6, 0.6, w.dogs.includes(q.id), { title: 'Street dog', sub: 'Everybody’s and nobody’s', fact: 'Has never fallen for a phone call', ready: 'Tail is going', done: 'Friend for life', action: 'Pet' })
+      this.cars.forEach((c, i) => {
+        if (Math.hypot(c.x - this.px, c.z - this.pz) > 6) street('alarm', 'alarm', { id: String(i), x: c.x, z: c.z }, 0.9, 38 * reach, 0.07, (this.alarms.get(c) ?? 0) > this.time, { title: 'Parked car', sub: 'Remote lock', fact: 'An alarm pulls guards away from where they stand', ready: 'Alarm can be set off from here', done: 'Alarm sounding', action: 'Set off the alarm' })
+      })
+    }
+    for (const q of PLACES.boards) street('board', 'board', { id: q.id, x: q.x + Math.sin(q.ry) * 0.5, z: q.z + Math.cos(q.ry) * 0.5 }, BOARD_Y, 52 * reach, 0.16, w.boards.includes(q.id), { title: 'Billboard', sub: 'Digital, online', fact: 'Forty thousand people pass it every day', ready: 'Screen can be taken over', done: 'Showing your warning', action: 'Show a scam warning' })
+    for (const q of PLACES.boxes) street('power', 'power', q, 1, 18 * reach, 0.13, (w.tripped[q.id] ?? 0) > w.t, { title: 'Street power box', sub: 'Feeds this block', fact: 'In the dark, guards lose sight of you', ready: 'Breaker can be tripped', done: 'Tripped. Back on in a moment', action: 'Cut the power' })
+    for (const q of this.scenery.signals) street('signal', 'signal', q, 5.1, (this.driving ? 70 : 42) * reach, this.driving ? 0.2 : 0.09, (w.signals[q.id] ?? 0) > w.t, { title: 'Traffic signal', sub: 'City network', fact: 'Every car at this crossing has to stop', ready: 'Controller unlocked', done: 'Held on red', action: 'Turn it red' })
+    for (const g of this.cast.guards) {
+      const out = g.jammed > w.t
+      const flat = !canAfford(w, 'jam')
+      consider(g.x, 1.6, g.z, 34 * reach, 0.13, out ? 0 : 0.16, (dist) => ({ kind: 'guard', key: `g${g.id}`, hack: 'jam', hackId: String(g.id), title: 'Ring guard', sub: g.mode === 'hunt' ? 'Coming for you' : g.mode === 'lured' ? 'Checking a noise' : 'Watching the street', fact: 'Takes orders through an earpiece', status: out ? 'Earpiece screaming' : flat ? 'Phone battery too low' : 'Earpiece can be jammed', tone: out ? 'safe' : 'alert', action: out || flat ? null : `Jam the earpiece${bars('jam')}`, dist }))
+    }
+    const c = this.cast.courier
+    if (c) consider(c.x, 1.6, c.z, 60, 0.12, 0.1, (dist) => ({ kind: 'actor', key: 'courier', title: 'The courier', sub: c.going ? 'On the move' : 'Waiting for a call', fact: 'Looks back every few seconds', status: c.looking ? 'Looking back. Keep still' : 'Has not noticed you', tone: c.looking ? 'alert' : 'amber', action: null, dist }))
+    const rao = this.cast.passenger
+    if (rao && !rao.inCar) consider(rao.x, 1.5, rao.z, 30, 0.2, 0.1, (dist) => ({ kind: 'actor', key: 'rao', title: 'Mrs Rao', sub: '67 · Retired teacher', fact: 'Six hours on a video call with a fake inspector', status: 'Stop beside her in a car', tone: 'cyan', action: null, dist }))
+    const prey = this.cast.solidRunner
+    if (prey) consider(prey.x, 1, prey.z, prey.stopped ? 6 : 60, prey.stopped ? 0.9 : 0.12, prey.stopped ? 0.3 : 0, (dist) => ({ kind: 'runner', key: 'runner', title: 'Runner’s car', sub: prey.stopped ? 'Engine dead' : prey.waiting ? 'Engine running' : `${Math.round(prey.v * 3.6)} km/h`, fact: prey.stopped ? 'The driver is long gone' : 'Stay close and your phone jams the engine', status: prey.stopped ? 'Back door open' : 'Stolen data on board', tone: prey.stopped ? 'cyan' : 'alert', action: prey.stopped && step?.do === 'collect' && step.at === 'runner' && !this.driving ? 'Search the car' : null, dist }))
 
     if (!best) return null
     const b = best as { build: () => Omit<Target, 'sx' | 'sy'>; at: THREE.Vector3 }
@@ -729,10 +934,85 @@ export class CityGame {
     return { ...t, sx: (s.x + 1) / 2, sy: (1 - s.y) / 2, face: this.faceOf(t.personId) }
   }
 
+  /** The nearest thing that moves the current objective on. */
+  private findGoal(): (Vec2 & { y: number }) | null {
+    const w = this.world
+    const near = (list: (Vec2 & { y?: number })[]) => {
+      let best: (Vec2 & { y: number }) | null = null
+      let bd = 1e9
+      for (const q of list) {
+        const d = Math.hypot(q.x - this.px, q.z - this.pz)
+        if (d < bd) {
+          bd = d
+          best = { x: q.x, z: q.z, y: q.y ?? 2.4 }
+        }
+      }
+      return best
+    }
+    const people = (ok: (n: Npc) => boolean) => near(this.npcs.filter(ok))
+    const calls = () => people((n) => w.victims.some((v) => v.personId === n.p.id))
+    const door = (id: string) => ({ ...this.city.hideouts.find((h) => h.ringId === id)!.door, y: 3 })
+    const step = currentStep(w)?.step
+    if (step)
+      switch (step.do) {
+        case 'cut':
+          return calls()
+        case 'camera':
+          return near(this.city.cameras.filter((c) => !w.hackedCams.includes(c.id)).map((c) => ({ ...c, y: 6 })))
+        case 'clone':
+          return people((n) => n.p.ringId === step.ring && !w.hackedCallers.includes(n.p.id))
+        case 'breach':
+          return door(step.ring!)
+        case 'skimmer':
+          return near(PLACES.atms.filter((q) => !w.skimmers.includes(q.id)))
+        case 'poster':
+          return near(PLACES.posters.filter((q) => !w.posters.includes(q.id)))
+        case 'board':
+          return near(PLACES.boards.filter((q) => !w.boards.includes(q.id)).map((q) => ({ ...q, y: BOARD_Y })))
+        case 'power':
+          return near(PLACES.boxes.filter((q) => !w.story!.done.includes(q.id)))
+        case 'signal':
+          return near(this.scenery.signals.filter((q) => !w.story!.done.includes(q.id)).map((q) => ({ ...q, y: 5.4 })))
+        case 'collect':
+          return step.at === 'runner' ? (this.cast.runner ? { x: this.cast.runner.x, z: this.cast.runner.z, y: 2 } : null) : near(this.cast.finds.filter((q) => !w.story!.done.includes(q.id)).map((q) => ({ ...q, y: 1.4 })))
+        case 'tail':
+          return this.cast.courier ? { x: this.cast.courier.x, z: this.cast.courier.z, y: 2.3 } : null
+        case 'chase':
+          return this.cast.runner ? { x: this.cast.runner.x, z: this.cast.runner.z, y: 2.2 } : null
+        case 'escape':
+          return null
+        default:
+          return { ...placeAt(step.at!), y: 2.4 }
+      }
+    const open = w.revealedHideouts.filter((id) => !w.busted.includes(id)).map(door)
+    return calls() ?? near(open) ?? people((n) => n.p.role === 'caller' && w.exposedCallers.includes(n.p.id) && !w.hackedCallers.includes(n.p.id) && !w.busted.includes(n.p.ringId!)) ?? near(this.city.cameras.filter((c) => !w.hackedCams.includes(c.id)).map((c) => ({ ...c, y: 6 })))
+  }
+
+  private goalHud(): GoalHud | null {
+    const g = (this.goal = this.findGoal())
+    if (!g) return null
+    const p = new THREE.Vector3(g.x, g.y, g.z).project(this.camera)
+    const behind = p.z > 1
+    let x = behind ? -p.x : p.x
+    let y = behind ? -Math.abs(p.y) - 0.4 : p.y
+    const off = behind || Math.abs(x) > 0.9 || Math.abs(y) > 0.84
+    const arrow = off ? (Math.atan2(x, y) * 180) / Math.PI : null
+    if (off) {
+      const k = Math.max(Math.abs(x) / 0.9, Math.abs(y) / 0.84)
+      x /= k
+      y /= k
+    }
+    return { sx: (x + 1) / 2, sy: (1 - y) / 2, arrow, dist: Math.hypot(g.x - this.px, g.z - this.pz) }
+  }
+
   pushHud() {
     const w = this.world
-    const total = CITY_DIFF[w.difficulty].victimTime
+    const total = CITY_DIFF[w.difficulty].victimTime * perksOf(w).patience
     this.onHud({
+      goal: this.goalHud(),
+      timeLeft: timeLeft(w),
+      tail: this.seen.tail,
+      hunted: this.seen.hunted,
       world: w,
       target: this.target,
       driving: !!this.driving,
@@ -770,6 +1050,14 @@ export class CityGame {
       m.visible = w.revealedHideouts.includes(id) && !w.busted.includes(id)
       m.scale.set(pulse, 1, pulse)
     }
+    // A lighter beam stands over places and things you are sent to.
+    const kind = currentStep(w)?.step.do
+    const g = this.goal
+    this.goalMark.visible = !!g && !!kind && ['goto', 'lift', 'drop', 'collect', 'skimmer', 'poster', 'power'].includes(kind) && Math.hypot(g.x - this.px, g.z - this.pz) > 7
+    if (g) {
+      this.goalMark.position.set(g.x, 0, g.z)
+      this.goalMark.scale.set(pulse, 1, pulse)
+    }
     for (const [id, head] of this.camHeads) (head.material as THREE.MeshBasicMaterial).color.setHex(w.hackedCams.includes(id) ? 0x3dffa8 : Math.sin(this.time * 6) > 0 ? ALERT : 0x551018).multiplyScalar(3)
     if (this.rain) {
       this.rain.position.set(this.camera.position.x, 0, this.camera.position.z)
@@ -803,7 +1091,32 @@ export class CityGame {
     for (const p of this.city.parks) ctx.fillRect((p.x - BLOCK / 2) * k, (p.z - BLOCK / 2) * k, BLOCK * k, BLOCK * k)
     ctx.fillStyle = '#3b465c'
     for (const b of this.city.buildings) ctx.fillRect((b.x - b.w / 2) * k, (b.z - b.d / 2) * k, b.w * k, b.d * k)
+    // The metro runs over the streets.
+    ctx.fillStyle = 'rgba(150,98,190,0.55)'
+    ctx.fillRect(-HALF * k, (METRO_Z - 3) * k, SIZE * k, 6 * k)
+    ctx.fillStyle = '#c79be6'
+    ctx.fillRect((STATION.x - 28) * k, (METRO_Z - 5.5) * k, 56 * k, 11 * k)
     const m = full ? 2.2 : 1 // bigger markers on the full map
+    // The way there, along the streets.
+    if (this.goal) {
+      const cross = (v: number) => roadCenter(Math.max(0, Math.min(GRID, Math.round((v + HALF - ROAD / 2) / (BLOCK + ROAD)))))
+      const g = this.goal
+      const pts = [[this.px, this.pz]]
+      if (Math.hypot(g.x - this.px, g.z - this.pz) > 40) {
+        const a = { x: cross(this.px), z: cross(this.pz) }
+        const b = { x: cross(g.x), z: cross(g.z) }
+        // Start along the road you are nearest to.
+        const onX = Math.abs(this.pz - a.z) < Math.abs(this.px - a.x)
+        pts.push(onX ? [this.px, a.z] : [a.x, this.pz], onX ? [b.x, a.z] : [a.x, b.z], [b.x, b.z], Math.abs(g.x - b.x) < Math.abs(g.z - b.z) ? [b.x, g.z] : [g.x, b.z])
+      }
+      pts.push([g.x, g.z])
+      ctx.strokeStyle = 'rgba(255,181,71,0.8)'
+      ctx.lineWidth = 3.4 * m
+      ctx.lineJoin = ctx.lineCap = 'round'
+      ctx.beginPath()
+      pts.forEach(([x, z], i) => (i ? ctx.lineTo(x * k, z * k) : ctx.moveTo(x * k, z * k)))
+      ctx.stroke()
+    }
     const dot = (x: number, z: number, r: number, color: string) => {
       ctx.fillStyle = color
       ctx.beginPath()
@@ -811,7 +1124,19 @@ export class CityGame {
       ctx.fill()
     }
     for (const c of this.city.cameras) dot(c.x, c.z, 2.5, w.hackedCams.includes(c.id) ? '#3dffa8' : '#7b8aa8')
+    // Small squares: things in the street you have not dealt with yet.
+    const square = (list: Vec2[], color: string) => {
+      ctx.fillStyle = color
+      for (const q of list) ctx.fillRect((q.x * k) - 2.6 * m, (q.z * k) - 2.6 * m, 5.2 * m, 5.2 * m)
+    }
+    square(PLACES.atms.filter((q) => !w.skimmers.includes(q.id)), '#5aa2ff')
+    square(PLACES.posters.filter((q) => !w.posters.includes(q.id)), '#ff8fa0')
+    square(PLACES.boards.filter((q) => !w.boards.includes(q.id)), '#c08bff')
+    square(PLACES.boxes, '#ffe14d')
+    square(PLACES.stalls, '#d98b4a')
     for (const c of this.cars) dot(c.x, c.z, 3, '#ffffff')
+    for (const g of this.cast.guards) dot(g.x, g.z, 4, g.mode === 'hunt' ? '#ff2e4d' : '#ff8a5c')
+    for (const f of this.cast.finds) if (!w.story?.done.includes(f.id)) dot(f.x, f.z, 3.6, '#36e2ff')
     for (const n of this.npcs) if (n.p.role === 'caller' && w.exposedCallers.includes(n.p.id) && !w.busted.includes(n.p.ringId!)) dot(n.x, n.z, 4, w.hackedCallers.includes(n.p.id) ? '#8a7440' : '#ffb547')
     // Goals stay visible at the edge of the minimap.
     const edge = (x: number, z: number) => {
@@ -830,6 +1155,14 @@ export class CityGame {
       ctx.fillStyle = '#36e2ff'
       ctx.fillRect(-5 * m, -5 * m, 10 * m, 10 * m)
       ctx.restore()
+    }
+    if (this.goal) {
+      const e = edge(this.goal.x, this.goal.z)
+      ctx.strokeStyle = '#ffb547'
+      ctx.lineWidth = 2.2 * m
+      ctx.beginPath()
+      ctx.arc(e.x * k, e.z * k, (7 + Math.sin(this.time * 4) * 1.2) * m, 0, 7)
+      ctx.stroke()
     }
     for (const v of w.victims) {
       const n = this.npcs.find((q) => q.p.id === v.personId)!
@@ -852,10 +1185,11 @@ export class CityGame {
   /* ───────── Building the scene ───────── */
 
   private buildLights() {
-    this.scene.add(new THREE.HemisphereLight(0x8fa3d8, 0x4a3a34, 0.75))
-    const moon = new THREE.DirectionalLight(0xa9bcf0, 0.55)
-    moon.position.set(42, 62, 30)
-    this.scene.add(moon)
+    const m = this.mood
+    this.sky.hemi = new THREE.HemisphereLight(m.sky, m.ground, m.ambient)
+    this.sky.moon = new THREE.DirectionalLight(m.moonColor, m.moon)
+    this.sky.moon.position.set(42, 62, 30)
+    this.scene.add(this.sky.hemi, this.sky.moon)
     // One lamp near the player casts real shadows; the next few only light.
     for (let i = 0; i < 4; i++) {
       const light = i === 0 ? new THREE.SpotLight(0xffc489, 0, 24, 1.15, 0.75, 1.6) : new THREE.PointLight(0xffc489, 0, 20, 1.7)
@@ -894,7 +1228,7 @@ export class CityGame {
     this.envMap = pm.fromScene(env, 0.03).texture
     pm.dispose()
     this.scene.environment = this.envMap
-    this.scene.environmentIntensity = 0.55
+    this.scene.environmentIntensity = this.mood.env
 
     this.studio.background = new THREE.Color(0x1a2130)
     this.studio.environment = this.envMap
@@ -916,7 +1250,51 @@ export class CityGame {
       this.sorted = { x: cam.x, z: cam.z }
       this.scenery.sortFor(cam.x, cam.z)
     }
-    this.moveLights(dt)
+    this.props.update(this.time, this.world)
+    const t = this.world.t
+    this.scenery.setSignals(new Set(Object.entries(this.world.signals).filter(([, until]) => until > t).map(([id]) => id)))
+    const dark = PLACES.boxes.filter((b) => (this.world.tripped[b.id] ?? 0) > t).slice(-3)
+    this.scenery.setDark(dark.map((b) => ({ x: b.x, z: b.z, r: DARK_RADIUS })))
+    this.moveLights(dt, dark)
+    // Lightning: two quick flashes, then the thunder.
+    let flash = 0
+    if (this.flashes) {
+      const since = this.time - this.flashAt
+      if (since > 0) {
+        flash = Math.max(0, 1 - since * 7) + 0.8 * Math.max(0, 1 - Math.abs(since - 0.22) * 9)
+        if (since > 0.7) {
+          this.flashAt = this.time + 6 + ((this.time * 7.3) % 9)
+          this.play('thunder')
+        }
+      }
+    }
+    u.flash.value = flash
+    this.sky.hemi.intensity = this.mood.ambient + flash * 2.2
+    // Blue and red lights on the police cars, and hazard lights on a car whose alarm is going.
+    for (const q of this.police) {
+      q.car.group.visible = Math.hypot(q.x - this.px, q.z - this.pz) < 120
+      const on = (this.time * 2.6) % 1 < 0.5
+      ;(q.blue.material as THREE.MeshBasicMaterial).color.setRGB(0.3, 0.8, 6).multiplyScalar(on ? 1 : 0.08)
+      ;(q.red.material as THREE.MeshBasicMaterial).color.setRGB(6, 0.3, 0.4).multiplyScalar(on ? 0.08 : 1)
+    }
+    for (const [car, until] of this.alarms) {
+      const going = until > this.time
+      car.car.brake.visible = going && (this.time * 3) % 1 < 0.5
+      if (!going) this.alarms.delete(car)
+    }
+    for (const q of this.sellers) {
+      const d = Math.hypot(q.x - cam.x, q.z - cam.z)
+      q.fig.group.visible = d < 70
+      if (d > 70) continue
+      setDetail(q.fig, d < 24)
+      animate(q.fig, 0, false, this.time + q.x, dt)
+      // Hands on the counter.
+      for (const [arm, fore] of [[7, 8], [9, 10]]) {
+        q.fig.bones[arm].rotation.x = -0.55 + Math.sin(this.time * 1.3 + arm) * 0.05
+        q.fig.bones[fore].rotation.x = -0.8
+      }
+    }
+    this.holdUmbrellas()
     const h = this.driving
     this.headlight.intensity = h ? 60 : 0
     if (h) {
@@ -934,14 +1312,20 @@ export class CityGame {
     if (this.player.group.visible) put(this.px, this.player.group.position.y, this.pz, 0, 0.95, 0.95)
     for (const n of this.npcs) if (n.fig.group.visible) put(n.x, n.fig.group.position.y, n.z, 0, 0.95, 0.95)
     for (const c of this.cars) put(c.x, c.car.group.position.y, c.z, c.h, 2.7, 5.4)
+    for (const q of this.police) if (q.car.group.visible) put(q.x, 0, q.z, q.h, 2.7, 5.4)
+    for (const g of this.cast.guards) put(g.x, g.fig.group.position.y, g.z, 0, 0.95, 0.95)
+    for (const q of this.sellers) if (q.fig.group.visible) put(q.x, 0.12, q.z, 0, 0.95, 0.95)
+    const k = this.cast.courier
+    if (k) put(k.x, k.fig.group.position.y, k.z, 0, 0.95, 0.95)
+    if (this.cast.solidRunner) put(this.cast.solidRunner.x, 0, this.cast.solidRunner.z, this.cast.solidRunner.h, 2.7, 5.4)
     for (const t of this.traffic) if (t.car.group.visible) put(t.car.group.position.x, 0, t.car.group.position.z, heading(t), 2.6, 5.2)
     m.count = i
     m.instanceMatrix.needsUpdate = true
   }
 
-  private moveLights(dt: number) {
+  private moveLights(dt: number, dark: Vec2[] = []) {
     const L = this.scenery.lamps
-    const near = L.map((l, i) => [Math.hypot(l.x - this.px, l.z - this.pz), i])
+    const near = L.map((l, i) => [dark.some((q) => Math.hypot(q.x - l.x, q.z - l.z) < DARK_RADIUS) ? 999 : Math.hypot(l.x - this.px, l.z - this.pz), i])
       .filter((a) => a[0] < 46)
       .sort((a, b) => a[0] - b[0])
       .slice(0, this.slots.length)
@@ -1200,16 +1584,100 @@ export class CityGame {
       g.fillStyle = q
       g.fillRect(0, 0, 64, 64)
     })
-    const m = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: soft, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3 }), this.npcs.length + 1 + this.cars.length + this.traffic.length)
+    const m = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: soft, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3 }), this.npcs.length + 1 + this.cars.length + this.traffic.length + 24)
     m.frustumCulled = false
     m.renderOrder = 1
     this.scene.add(m)
     this.shadows = m
   }
 
+  /** People selling tea, one behind each stall. */
+  private buildSellers() {
+    PLACES.stalls.forEach((q, i) => {
+      const p: Person = { id: 900 + i * 7, name: ['Raju', 'Asha', 'Imran', 'Meena', 'Gopal', 'Suresh'][i % 6], age: 34 + ((i * 13) % 30), job: 'Tea seller', fact: '', role: 'citizen', ringId: null, color: [0xd9d2c0, 0x3b7a8a, 0xb07a3a, 0x8a3b5b, 0x6b8a3b, 0x9a9a9a][i % 6], speed: 0, start: 0 }
+      const fig = makeFigure(lookOf(p))
+      const x = q.x - Math.sin(q.ry) * 0.62 + Math.cos(q.ry) * 0.3
+      const z = q.z - Math.cos(q.ry) * 0.62 - Math.sin(q.ry) * 0.3
+      fig.group.position.set(x, 0.12, z)
+      fig.group.rotation.y = q.ry
+      this.scene.add(fig.group)
+      this.sellers.push({ fig, x, z })
+    })
+  }
+
+  /** Half the people on foot carry an umbrella when it rains. */
+  private buildUmbrellas() {
+    this.carried = this.npcs.filter((n, i) => n.p.role === 'citizen' && i % 2 === 0)
+    const parts: { geo: THREE.BufferGeometry; color: number; shade?: number }[] = []
+    for (let k = 0; k < 8; k++) parts.push({ geo: new THREE.SphereGeometry(0.62, 1, 5, (k * Math.PI) / 4, Math.PI / 4, 0, 1.15).scale(1, 0.62, 1).translate(0, -0.12, 0), color: 0xffffff, shade: k % 2 ? 0.8 : 1 })
+    parts.push({ geo: new THREE.CylinderGeometry(0.009, 0.009, 0.95, 5).translate(0, -0.2, 0), color: 0x33363c })
+    const m = new THREE.InstancedMesh(mergeColoured(parts), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, side: THREE.DoubleSide }), this.carried.length)
+    const tones = [0x1b1d22, 0x7a1f2e, 0x1f3f66, 0x1b1d22, 0x2c5a43, 0xc9a227, 0x5c2d63]
+    this.carried.forEach((_, i) => m.setColorAt(i, new THREE.Color(tones[i % tones.length])))
+    m.frustumCulled = false
+    this.scene.add(m)
+    this.umbrellas = m
+  }
+
+  private holdUmbrellas() {
+    const m = this.umbrellas
+    if (!m) return
+    const M = new THREE.Matrix4()
+    const q = new THREE.Quaternion()
+    const e = new THREE.Euler()
+    this.carried.forEach((n, i) => {
+      const g = n.fig.group
+      if (!g.visible || n.fig.phone.visible) {
+        m.setMatrixAt(i, M.makeScale(0, 0, 0))
+        return
+      }
+      // The left hand holds the handle at chest height.
+      n.fig.bones[7].rotation.set(-0.62, 0, 0.02)
+      n.fig.bones[8].rotation.set(-1.75, 0.25, 0)
+      const s = Math.sin(g.rotation.y)
+      const c = Math.cos(g.rotation.y)
+      const k = g.scale.y
+      m.setMatrixAt(i, M.compose(new THREE.Vector3(g.position.x + (s * 0.24 - c * 0.16) * k, g.position.y + 1.86 * k, g.position.z + (c * 0.24 + s * 0.16) * k), q.setFromEuler(e.set(0.1, g.rotation.y, 0.04, 'YXZ')), new THREE.Vector3(1, 1, 1)))
+    })
+    m.instanceMatrix.needsUpdate = true
+  }
+
+  /** A police car parks outside every hideout that has been shut. */
+  private syncPolice() {
+    for (const id of this.world.busted) {
+      if (this.police.some((q) => q.id === id)) continue
+      const h = this.city.hideouts.find((q) => q.ringId === id)!
+      const b = this.city.buildings[h.building]
+      const sideX = Math.abs(h.door.x - b.x) > b.w / 2
+      const out = Math.sign(sideX ? h.door.x - b.x : h.door.z - b.z)
+      // The nearest road edge on the door's side of the block.
+      const v = sideX ? h.door.x : h.door.z
+      const i = Math.floor((v + HALF - ROAD) / (BLOCK + ROAD))
+      const kerb = out > 0 ? blockMin(i) + BLOCK + 1.25 : blockMin(i) - 1.25
+      const at = sideX ? { x: kerb, z: h.door.z, h: 0 } : { x: h.door.x, z: kerb, h: Math.PI / 2 }
+      const car = makeCar(0xe9ecf0, 'sedan')
+      const add = (w: number, hh: number, d: number, x: number, y: number, z: number, m: THREE.Material) => {
+        const o = new THREE.Mesh(new THREE.BoxGeometry(w, hh, d), m)
+        o.position.set(x, y, z)
+        car.group.add(o)
+        return o
+      }
+      const blue = add(0.42, 0.12, 0.24, -0.25, 1.58, -0.2, new THREE.MeshBasicMaterial())
+      const red = add(0.42, 0.12, 0.24, 0.25, 1.58, -0.2, new THREE.MeshBasicMaterial())
+      add(1.0, 0.04, 0.3, 0, 1.5, -0.2, new THREE.MeshStandardMaterial({ color: 0x1b1e24 }))
+      const stripe = new THREE.MeshStandardMaterial({ color: 0x1f3f9a, roughness: 0.4 })
+      for (const x of [-0.915, 0.915]) add(0.02, 0.16, 2.6, x, 0.72, -0.1, stripe)
+      car.group.position.set(at.x, 0, at.z)
+      car.group.rotation.y = at.h
+      car.brake.visible = false
+      this.scene.add(car.group)
+      this.police.push({ ...at, id, car, blue, red })
+    }
+  }
+
   private buildRain() {
     const r = rng(3)
-    const N = 900
+    const N = Math.round(500 + this.mood.rain * 1100)
     const seed = new Float32Array(N * 6)
     const end = new Float32Array(N * 2)
     for (let i = 0; i < N; i++) {
@@ -1269,6 +1737,7 @@ export class CityGame {
       })
     })
     this.scenery.dispose()
+    this.props.dispose()
     this.composer?.dispose()
     this.envMap?.dispose()
     this.renderer.dispose()

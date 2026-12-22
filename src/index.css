@@ -11,6 +11,9 @@
   --color-cyan: #36e2ff;
   --color-safe: #3dffa8;
   --color-amber: #ffb547;
+  --color-dusk: #10163a;
+  --color-sodium: #ffb35c;
+  --color-paper: #fff1dc;
 }
 
 html { background: var(--color-ink); color: #e9edf2; -webkit-tap-highlight-color: transparent; }

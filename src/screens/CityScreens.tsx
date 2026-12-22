@@ -1,70 +1,54 @@
-import { motion } from 'framer-motion'
-import { ArrowRight, Camera, Home, PhoneOff, RotateCcw, Server, Smartphone } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { ArrowRight, Home, ListOrdered, RotateCcw } from 'lucide-react'
 import { CinematicVideo } from '../components/CinematicVideo'
 import { CineButton, rupees } from '../components/ui'
 import { MOMENTS } from '../data/assets'
-import { ACHIEVEMENTS, DIFFICULTIES } from '../data/meta'
+import { ACHIEVEMENTS, DIFFICULTIES, ringsTonight } from '../data/meta'
+import { NIGHTS, RANKS, rankOf } from '../data/nights'
 import { RINGS } from '../data/rings'
-import type { Difficulty } from '../game/types'
+import { isOpen, type Profile } from '../game/storage'
 import { CITY_DIFF, cityReport, type WorldState } from '../world/rules'
-
-/** Before the night: who you are, what to do, how to do it. */
-export function CityBriefing({ difficulty, onStart }: { difficulty: Difficulty; onStart: () => void }) {
-  const btn = useRef<HTMLButtonElement>(null)
-  useEffect(() => btn.current?.focus(), [])
-  const D = CITY_DIFF[difficulty]
-  const steps = [
-    { icon: PhoneOff, title: 'Cut scam calls', text: 'A red beam marks someone being scammed. Run or drive there, aim at them and hack the call before they pay.' },
-    { icon: Camera, title: 'Hack street cameras', text: 'Cameras on corner poles show you nearby scam callers on the map.' },
-    { icon: Smartphone, title: 'Clone callers’ phones', text: `Callers stand still with a phone to their ear. Cut calls and cloned phones are leads. ${D.leadsNeeded === 1 ? 'One lead finds' : `${D.leadsNeeded} leads find`} a ring’s hideout.` },
-    { icon: Server, title: 'Breach the hideout', text: 'A cyan beam marks the door. Break into the server and the whole ring goes silent.' },
-  ]
-  return (
-    <main className="relative min-h-dvh overflow-hidden">
-      <CinematicVideo mode="freeze" freezeAt={26} dim={0.75} blur />
-      <div className="relative z-10 mx-auto flex min-h-dvh max-w-4xl flex-col justify-center px-4 py-10 sm:px-6">
-        <h1 className="font-display text-5xl leading-none tracking-wide sm:text-7xl">Tonight, you call them.</h1>
-        <p className="mt-4 max-w-2xl text-lg text-white/80">
-          You are Arjun Mehta. Last month a fake bank call nearly emptied your account. Eight scam rings are working this city, and the Cyber Cell gave you a phone that can get inside theirs. Take <b className="text-cyan">{D.goal} rings</b> offline before the city loses{' '}
-          <b className="text-alert">{rupees(D.lossLimit)}</b>.
-        </p>
-        <ul className="mt-6 grid gap-3 sm:grid-cols-2">
-          {steps.map((s, i) => (
-            <motion.li key={s.title} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.15 + i * 0.08 }} className="glass flex gap-3 rounded-2xl p-4">
-              <s.icon size={22} className="mt-0.5 shrink-0 text-cyan" />
-              <span>
-                <b>{s.title}</b>
-                <span className="block text-sm text-white/70">{s.text}</span>
-              </span>
-            </motion.li>
-          ))}
-        </ul>
-        <CineButton ref={btn} variant="primary" className="mt-7 w-full sm:w-auto sm:self-start" onClick={onStart} icon={<ArrowRight size={18} />}>
-          Enter the city
-        </CineButton>
-      </div>
-    </main>
-  )
-}
+import { JOBS } from '../world/story'
+import { OPEN_CITY } from './Opening'
 
 /** After the night: result, numbers and the real-life rules behind each scam. */
-export function CityEnd({ world, earned, onReplay, onMenu }: { world: WorldState; earned: string[]; onReplay: () => void; onMenu: () => void }) {
+export function CityEnd({
+  world,
+  earned,
+  profile,
+  onPlay,
+  onNights,
+  onMenu,
+}: {
+  world: WorldState
+  earned: string[]
+  profile: Profile
+  /** Starts a night at the same difficulty. */
+  onPlay: (night: number) => void
+  onNights: () => void
+  onMenu: () => void
+}) {
   const r = cityReport(world)
   const won = world.over === 'win'
   const mins = Math.floor(world.t / 60)
+  const night = world.mode === 'story' ? NIGHTS[world.night] : null
+  const next = night && isOpen(profile, world.night + 1) ? NIGHTS[world.night + 1] : undefined
+  const last = !!night && world.night === NIGHTS.length - 1
+  const rankBefore = rankOf(world.baseXp)
+  const rank = rankOf(world.baseXp + world.xp)
+  const jobs = JOBS.reduce((n, j) => n + Math.min(j.total, world[j.id].length), 0)
   const rows: [string, string, string?][] = [
-    ['Rings offline', `${world.busted.length}/${CITY_DIFF[world.difficulty].goal}`, 'text-cyan'],
+    ['Rings offline', `${ringsTonight(world)}/${night ? night.rings.length : CITY_DIFF[world.difficulty].goal}`, 'text-cyan'],
     ['Scam calls cut', String(world.callsCut), 'text-safe'],
     ['Victims who paid', String(world.victimsLost), world.victimsLost ? 'text-alert' : 'text-safe'],
     ['Money saved', rupees(world.saved), 'text-safe'],
     ['City losses', rupees(world.stolen), world.stolen ? 'text-alert' : 'text-safe'],
-    ['Phones cloned', String(world.hackedCallers.length)],
-    ['Cameras hacked', String(world.hackedCams.length)],
+    ['Side jobs', `${jobs}/${JOBS.reduce((n, j) => n + j.total, 0)}`],
+    ['Caught by guards', String(world.caught), world.caught ? 'text-alert' : 'text-safe'],
+    ['Phones and cameras', String(world.hackedCallers.length + world.hackedCams.length)],
     ['Time on the street', `${mins}m ${Math.floor(world.t % 60)}s`],
   ]
   // Lessons from calls you missed first, then from rings you took down.
-  const lessons = [...new Set([...world.lessons, ...RINGS.filter((x) => world.busted.includes(x.id)).map((x) => x.lesson)])].slice(0, 5)
+  const lessons = [...new Set([...world.lessons, ...RINGS.filter((x) => (night ? night.rings : world.busted).includes(x.id) && world.busted.includes(x.id)).map((x) => x.lesson)])].slice(0, 5)
   return (
     <main className="relative min-h-dvh overflow-hidden">
       <div className="fixed inset-0">
@@ -73,9 +57,11 @@ export function CityEnd({ world, earned, onReplay, onMenu }: { world: WorldState
       <div className="relative z-10 mx-auto max-w-4xl px-4 py-10 sm:px-6">
         <div className="flex items-start justify-between gap-4">
           <div>
-            <p className="text-sm text-white/60">{DIFFICULTIES[world.difficulty].label}</p>
-            <h1 className={`font-display text-6xl leading-none tracking-wide sm:text-7xl ${won ? 'text-white' : 'text-alert'}`}>{r.title}</h1>
-            <p className="mt-3 max-w-xl text-white/80">{r.line}</p>
+            <p className="text-white/75">
+              {night ? `Night ${world.night + 1}, ${night.title}` : 'Open city'}, {DIFFICULTIES[world.difficulty].label}
+            </p>
+            <h1 className={`font-display text-6xl leading-none tracking-wide sm:text-7xl ${won ? 'text-white' : 'text-alert'}`}>{won && last ? 'The Phones Stop' : r.title}</h1>
+            <p className="mt-3 max-w-xl text-white/80">{won && last ? 'Eight rings, five nights, one city that can answer its phone again. The Manager did not make his train.' : r.line}</p>
           </div>
           <div className="glass grid h-28 w-28 shrink-0 place-items-center rounded-2xl" aria-label={`Grade ${r.grade}`}>
             <span className={`font-display text-7xl leading-none ${won ? 'text-safe' : 'text-alert'}`}>{r.grade}</span>
@@ -89,6 +75,10 @@ export function CityEnd({ world, earned, onReplay, onMenu }: { world: WorldState
             </div>
           ))}
         </dl>
+        <p className="mt-3 text-white/85">
+          <b className="font-mono text-amber">+{world.xp} XP</b>{' '}
+          {rank > rankBefore ? `You are now ${RANKS[rank].title}. ${RANKS[rank].perk}.` : RANKS[rank + 1] ? `${RANKS[rank].title}. ${RANKS[rank + 1].xp - world.baseXp - world.xp} XP to ${RANKS[rank + 1].title}.` : RANKS[rank].title}
+        </p>
         {lessons.length > 0 && (
           <section className="glass mt-4 rounded-2xl p-4">
             <h2 className="font-display text-2xl tracking-wide">What beats these scams in real life</h2>
@@ -116,8 +106,16 @@ export function CityEnd({ world, earned, onReplay, onMenu }: { world: WorldState
           </ul>
         </section>
         <div className="mt-6 flex flex-col gap-3 sm:flex-row">
-          <CineButton variant="primary" onClick={onReplay} icon={<RotateCcw size={18} />}>
-            Play again
+          {won && next && (
+            <CineButton variant="primary" onClick={() => onPlay(world.night + 1)} icon={<ArrowRight size={18} />}>
+              Next night: {next.title}
+            </CineButton>
+          )}
+          <CineButton variant={won && next ? 'ghost' : 'primary'} onClick={() => onPlay(night ? world.night : OPEN_CITY)} icon={<RotateCcw size={18} />}>
+            {won ? 'Play it again' : 'Try again'}
+          </CineButton>
+          <CineButton onClick={onNights} icon={<ListOrdered size={18} />}>
+            Nights
           </CineButton>
           <CineButton onClick={onMenu} icon={<Home size={18} />}>
             Main menu

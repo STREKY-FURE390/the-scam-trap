@@ -1,37 +1,41 @@
 import { AnimatePresence, motion } from 'framer-motion'
-import { Car, Crosshair, Map as MapIcon, Navigation2, Pause, PhoneOff, Volume2, VolumeX, Zap } from 'lucide-react'
+import { Car, Crosshair, Eye, EyeOff, Hand, Map as MapIcon, Navigation2, Pause, PhoneOff, Timer, Volume2, VolumeX, Zap } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { sound } from '../audio/sound'
 import { BreachPuzzle } from '../components/BreachPuzzle'
 import { IconButton, rupees } from '../components/ui'
+import { NIGHTS, RANKS } from '../data/nights'
 import { RINGS } from '../data/rings'
-import { writeSave, type CitySave } from '../game/storage'
-import type { Difficulty } from '../game/types'
+import { writeSave } from '../game/storage'
 import { useSettings } from '../settings'
 import { HALF } from '../world/city'
-import { CityGame, type Hud, type Target } from '../world/engine'
-import { CITY_DIFF, type CityEvent, type WorldState } from '../world/rules'
+import { CityGame, type Hud, type Target, type TargetKind } from '../world/engine'
+import { MOODS } from '../world/moods'
+import { CITY_DIFF, perksOf, type CityEvent, type WorldState } from '../world/rules'
+import { JOBS, currentStep } from '../world/story'
 
 const TONE = { alert: 'text-alert', cyan: 'text-cyan', safe: 'text-safe', amber: 'text-amber', plain: 'text-white/60' }
 const EDGE = { alert: 'border-alert/70', cyan: 'border-cyan/70', safe: 'border-safe/60', amber: 'border-amber/70', plain: 'border-white/20' }
 const TOUCH = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
 
-const HACKS = {
+const HACKS: Partial<Record<TargetKind, { title: string; hint: string }>> = {
   victim: { title: 'Cut the call', hint: 'Rotate the nodes to run a signal from you (left) to the scammer’s line (right).' },
   caller: { title: 'Clone the phone', hint: 'Rotate the nodes to run a signal from you (left) to their phone (right).' },
   hideout: { title: 'Breach the server', hint: 'Rotate the nodes to run a signal from you (left) to their server (right).' },
 }
 
 export default function OpenCity({
-  difficulty,
+  world,
   resume,
   paused,
   onPause,
   onProgress,
   onEnd,
 }: {
-  difficulty: Difficulty
-  resume: CitySave | null
+  /** The night to play: new, or picked up from a save. */
+  world: WorldState
+  /** Where you were standing, when picking up a save. */
+  resume: { x: number; z: number } | null
   paused: boolean
   onPause: () => void
   onProgress: (w: WorldState) => void
@@ -59,13 +63,13 @@ export default function OpenCity({
     const cv = canvas.current!
     let g: CityGame
     let lastSave = 0
-    let lastEvent = resume?.world.events.at(-1)?.id ?? 0
+    let lastEvent = world.events.at(-1)?.id ?? 0
     let ended = false
     const timers: number[] = []
     try {
       g = new CityGame(
         cv,
-        difficulty,
+        world,
         (h) => {
           setHud(h)
           const fresh = h.world.events.filter((e) => e.id > lastEvent)
@@ -87,7 +91,7 @@ export default function OpenCity({
             writeSave(g.snapshot())
           }
         },
-        { reducedMotion: reduced, quality: settings.graphics, resume: resume ?? undefined, onReady: () => setReady(true) },
+        { reducedMotion: reduced, quality: settings.graphics, resume: resume ?? undefined, onReady: () => setReady(true), onSound: (n) => sound.play(n) },
       )
     } catch {
       setFailed(true)
@@ -103,6 +107,8 @@ export default function OpenCity({
       window.removeEventListener('resize', onResize)
       if (document.pointerLockElement === cv) document.exitPointerLock()
       g.dispose()
+      sound.setEngine(null)
+      sound.setRain(0)
       game.current = null
     }
     // The city is built once per mount; App remounts it for a new night.
@@ -113,12 +119,30 @@ export default function OpenCity({
     const g = game.current
     if (!g) return
     g.paused = frozen
+    sound.setRain(frozen ? 0 : MOODS[world.mode === 'story' ? NIGHTS[world.night].mood : 'night'].rain)
     if (frozen) {
+      sound.setEngine(null)
       if (!g.world.over) writeSave(g.snapshot())
       g.releaseKeys()
       if (document.pointerLockElement) document.exitPointerLock()
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [frozen])
+
+  // Engine note while driving.
+  useEffect(() => {
+    if (hud && !frozen) sound.setEngine(hud.driving ? hud.kmh / 3.6 : null)
+  }, [hud, frozen])
+
+  // A title card whenever a new mission starts.
+  const [card, setCard] = useState<number | null>(null)
+  const mission = hud?.world.story?.mission ?? null
+  useEffect(() => {
+    if (mission === null || !ready) return
+    setCard(mission)
+    const id = window.setTimeout(() => setCard(null), 6000)
+    return () => clearTimeout(id)
+  }, [mission, ready])
 
   const applied = useRef(settings.graphics)
   useEffect(() => {
@@ -142,13 +166,12 @@ export default function OpenCity({
     const g = game.current
     const t = g?.getTarget()
     if (!g || !t?.action || live.current.frozen || g.world.over) return
-    if (t.kind === 'camera') {
-      sound.play('clue')
-      g.tapCamera(t)
+    if (HACKS[t.kind]) {
+      sound.play('warning')
+      setHack(t)
       return
     }
-    sound.play('warning')
-    setHack(t)
+    if (g.use(t) && t.kind === 'camera') sound.play('clue')
   }, [])
 
   const car = useCallback(() => {
@@ -237,17 +260,23 @@ export default function OpenCity({
       </main>
     )
 
-  const D = CITY_DIFF[difficulty]
+  const D = CITY_DIFF[world.difficulty]
   const w = hud?.world
+  const perks = perksOf(w ?? world)
+  const now = w ? currentStep(w) : null
   const target = hud?.target
   const open = w ? RINGS.filter((r) => w.revealedHideouts.includes(r.id) && !w.busted.includes(r.id)) : []
   const objective = !w
     ? ''
-    : hud.victims.length
-      ? 'Someone is being scammed. Follow the red beam and cut the call.'
-      : open.length
-        ? `Go to the cyan beam and breach ${open[0].name}.`
-        : 'Find scam callers. Hack street cameras to spot them, then clone their phones.'
+    : now
+      ? now.step.text
+      : hud.victims.length
+        ? 'Someone is being scammed. Follow the red beam and cut the call.'
+        : open.length
+          ? `Go to the cyan beam and breach ${open[0].name}.`
+          : 'Find scam callers. Hack street cameras to spot them, then clone their phones.'
+  const kind = now?.step.do
+  const meter = !w?.story || !kind ? null : kind === 'tail' ? { label: 'Suspicion', tone: 'bg-alert' } : kind === 'chase' ? { label: 'Engine jam', tone: 'bg-cyan' } : kind === 'escape' ? { label: 'Losing them', tone: 'bg-safe' } : null
 
   return (
     <main className="relative h-dvh select-none overflow-hidden bg-[#0a0f1c]" aria-label="Open city">
@@ -284,11 +313,48 @@ export default function OpenCity({
           {/* Objective and live calls */}
           <div className="absolute left-3 top-3 w-[min(20rem,calc(100vw-12.5rem))] [@media(max-height:500px)]:w-56 sm:left-5 sm:top-5">
             <div className="glass-strong rounded-xl p-3">
-              <p className="label !text-cyan">
-                Rings offline {w.busted.length}/{D.goal}
-              </p>
+              {now ? (
+                <div className="flex items-baseline justify-between gap-3">
+                  <p className="font-display text-xl leading-none tracking-wide text-amber">{now.mission.title}</p>
+                  <p className="shrink-0 text-xs text-white/60">
+                    {w.story!.mission + 1} of {now.night.missions.length}
+                  </p>
+                </div>
+              ) : (
+                <p className="text-sm font-semibold text-cyan">
+                  {w.busted.length} of {D.goal} rings offline
+                </p>
+              )}
               <p className={`mt-1 text-sm leading-snug ${hud.victims.length ? '[@media(max-height:500px)]:hidden' : ''}`}>{objective}</p>
-              {Object.keys(w.leads).length > 0 && D.leadsNeeded > 1 && (
+              {now && now.need > 1 && (
+                <div className="mt-2 flex gap-1" role="img" aria-label={`${w.story!.count} of ${now.need} done`}>
+                  {Array.from({ length: now.need }, (_, i) => (
+                    <span key={i} className={`h-1.5 flex-1 rounded-sm ${i < w.story!.count ? 'bg-amber' : 'bg-white/20'}`} />
+                  ))}
+                </div>
+              )}
+              {hud.timeLeft !== null && (
+                <p className={`mt-2 flex items-center gap-1.5 font-mono text-sm ${hud.timeLeft < 20 ? 'text-alert' : 'text-white/85'}`}>
+                  <Timer size={15} aria-hidden /> {Math.floor(hud.timeLeft / 60)}:{String(Math.floor(hud.timeLeft % 60)).padStart(2, '0')}
+                </p>
+              )}
+              {meter && (
+                <div className="mt-2">
+                  <div className="flex justify-between text-xs text-white/70">
+                    <span>{meter.label}</span>
+                    {hud.tail && <span className={hud.tail.looking || hud.tail.dist < 9 ? 'font-semibold text-alert' : hud.tail.dist > 40 ? 'font-semibold text-amber' : ''}>{hud.tail.looking ? 'He is looking back' : hud.tail.dist < 9 ? 'Too close' : hud.tail.dist > 40 ? 'Losing him' : `${Math.round(hud.tail.dist)} m behind`}</span>}
+                  </div>
+                  <div className="mt-1 h-1.5 overflow-hidden rounded-sm bg-white/15">
+                    <div className={`h-full ${meter.tone}`} style={{ width: `${Math.min(100, w.story!.meter * 100)}%` }} />
+                  </div>
+                </div>
+              )}
+              {now?.step.guards && kind !== 'escape' && (
+                <p className={`mt-2 flex items-center gap-1.5 text-xs font-semibold ${hud.hunted ? 'text-alert' : 'text-safe'}`}>
+                  {hud.hunted ? <Eye size={15} aria-hidden /> : <EyeOff size={15} aria-hidden />} {hud.hunted ? 'Guards have seen you. Run!' : 'Guards have not seen you'}
+                </p>
+              )}
+              {!now && Object.keys(w.leads).length > 0 && D.leadsNeeded > 1 && (
                 <p className="mt-2 font-mono text-[11px] text-white/60">
                   {RINGS.filter((r) => w.leads[r.id] && !w.revealedHideouts.includes(r.id) && !w.busted.includes(r.id))
                     .map((r) => `${r.codename} ${w.leads[r.id]}/${D.leadsNeeded} leads`)
@@ -343,6 +409,23 @@ export default function OpenCity({
                 <span className="font-mono text-safe">{rupees(w.saved)}</span>
               </div>
             </div>
+            {/* Phone battery and rank */}
+            <div className="glass-strong w-40 rounded-xl p-2.5 text-xs sm:w-56">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-white/65">Phone</span>
+                <span className="flex gap-0.5" role="meter" aria-label="Phone battery" aria-valuemin={0} aria-valuemax={perks.battery} aria-valuenow={Math.floor(w.battery)}>
+                  {Array.from({ length: perks.battery }, (_, i) => (
+                    <span key={i} className="h-3 w-3.5 overflow-hidden rounded-[3px] bg-white/15 sm:w-5">
+                      <span className={`block h-full ${w.battery < 1 ? 'bg-alert' : 'bg-safe'}`} style={{ width: `${Math.max(0, Math.min(1, w.battery - i)) * 100}%`, opacity: w.battery - i >= 1 ? 1 : 0.45 }} />
+                    </span>
+                  ))}
+                </span>
+              </div>
+              <div className="mt-1.5 flex justify-between gap-2">
+                <span className="truncate text-white/65">{RANKS[perks.rank].title}</span>
+                <span className="whitespace-nowrap font-mono text-amber">{w.baseXp + w.xp} XP</span>
+              </div>
+            </div>
             <div className="flex w-[min(20rem,46vw)] flex-col items-end gap-2 [@media(max-height:500px)]:hidden" aria-live="polite">
               <AnimatePresence>
                 {toasts.map((e) => (
@@ -355,18 +438,46 @@ export default function OpenCity({
             </div>
           </div>
 
+          {/* Where to go */}
+          {hud.goal && !frozen && !(target?.action && hud.goal.dist < 7) && (
+            <div className="absolute -translate-x-1/2 -translate-y-1/2 text-center" style={{ left: `${hud.goal.sx * 100}%`, top: `${hud.goal.sy * 100}%` }}>
+              {hud.goal.arrow === null ? (
+                <svg width="26" height="26" viewBox="0 0 26 26" className="mx-auto drop-shadow-[0_0_6px_rgba(0,0,0,0.9)]" aria-hidden>
+                  <path d="M13 3 23 13 13 23 3 13Z" fill="rgba(0,0,0,0.35)" stroke={hud.victims.length && (!kind || kind === 'cut') ? '#ff2e4d' : '#ffb547'} strokeWidth="3" />
+                </svg>
+              ) : (
+                <Navigation2 size={26} className="mx-auto fill-amber text-amber drop-shadow-[0_0_6px_rgba(0,0,0,0.9)]" style={{ transform: `rotate(${hud.goal.arrow}deg)` }} aria-hidden />
+              )}
+              <span className="rounded bg-black/60 px-1.5 font-mono text-xs">{Math.round(hud.goal.dist)} m</span>
+            </div>
+          )}
+
+          {/* Mission title card */}
+          <AnimatePresence>
+            {card !== null && now && !frozen && (
+              <motion.div initial={{ opacity: 0, x: -40 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.45 }} className="absolute left-1/2 top-[12%] w-[min(34rem,88vw)] -translate-x-1/2 text-center" role="status">
+                {card === 0 && <p className="text-sm text-white/85 drop-shadow-[0_1px_4px_#000]">{now.night.weather}</p>}
+                <p className="font-display text-5xl leading-none tracking-wide text-[#fff1dc] drop-shadow-[0_2px_10px_#000] sm:text-7xl">{now.mission.title}</p>
+                <p className="mt-2 text-base leading-snug text-white drop-shadow-[0_1px_5px_#000] [@media(max-height:500px)]:text-sm">{now.mission.brief}</p>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* Being hunted: the edges of the view close in */}
+          {hud.hunted && <div className="absolute inset-0 -z-10" style={{ background: 'radial-gradient(ellipse at center, transparent 52%, rgba(255,46,77,0.28) 100%)' }} aria-hidden />}
+
           {/* Aim dot */}
           {!hud.driving && <div className={`absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full ${target?.action ? 'bg-cyan shadow-[0_0_10px_#36e2ff]' : 'bg-white/80'}`} />}
 
           {/* Scan card */}
-          {target && !frozen && (
+          {target && !frozen && !(card !== null && !target.action) && (
             <div
               className={`absolute rounded-xl border bg-[#0c0e12]/90 p-3 ${TOUCH ? 'w-52' : 'w-60'} ${EDGE[target.tone]}`}
               // On touch the card docks above the action button, clear of the thumbs.
               style={
                 TOUCH
                   ? { right: '1.25rem', bottom: hud.nearCar || hud.driving ? '11.25rem' : '6.5rem' }
-                  : { left: `clamp(0.75rem, ${target.sx * 100}% + 1.5rem + ${target.kind === 'camera' || target.kind === 'hideout' ? 0 : Math.round(420 / (target.dist + 3)) / 10}vh, 100% - 15.75rem)`, top: `clamp(min(${11 + toasts.length * 6}rem, 100% - 16rem), ${target.sy * 100}% - 2rem, 100% - 15rem)` }
+                  : { left: `clamp(0.75rem, ${target.sx * 100}% + 1.5rem + ${Math.round((target.face || target.kind === 'guard' || target.kind === 'actor' ? 420 : target.dist < 9 ? 900 : 0) / (target.dist + 3)) / 10}vh, 100% - 15.75rem)`, top: `clamp(min(${11 + toasts.length * 6}rem, 100% - 16rem), ${target.sy * 100}% - 2rem, 100% - 15rem)` }
               }
             >
               <div className="flex gap-2.5">
@@ -414,7 +525,8 @@ export default function OpenCity({
           {!TOUCH && (
             <p className="absolute bottom-5 right-5 hidden max-w-60 text-right font-mono text-[11px] leading-relaxed text-white/60 md:block">
               WASD move · Shift run · Mouse look
-              <br />F hack · E car · Tab map · Esc pause
+              <br />F use · E car · Tab map and side jobs
+              <br />Esc pause
             </p>
           )}
           {TOUCH && <TouchPad game={game} action={target?.action ?? null} nearCar={hud.nearCar} driving={hud.driving} onHack={interact} onCar={car} />}
@@ -423,17 +535,18 @@ export default function OpenCity({
 
       {w?.over && (
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="absolute inset-0 z-30 grid place-items-center bg-black/60" role="status">
-          <p className={`font-display text-6xl tracking-wide sm:text-8xl ${w.over === 'win' ? 'text-safe' : 'text-alert'}`}>{w.over === 'win' ? 'Rings offline' : 'Too much lost'}</p>
+          <p className={`font-display text-6xl tracking-wide sm:text-8xl ${w.over === 'win' ? 'text-safe' : 'text-alert'}`}>{w.over === 'win' ? (w.mode === 'story' ? `${NIGHTS[w.night].title}: done` : 'Rings offline') : 'Too much lost'}</p>
         </motion.div>
       )}
-      {bigMap && <BigMap game={game} onClose={() => setBigMap(false)} />}
+      {bigMap && w && <BigMap game={game} w={w} onClose={() => setBigMap(false)} />}
       <AnimatePresence>
-        {hack && hack.kind !== 'citizen' && hack.kind !== 'camera' && !paused && (
+        {hack && HACKS[hack.kind] && !paused && (
           <BreachPuzzle
             key={hack.key}
             label={RINGS.find((r) => r.id === hack.ringId && (hack.kind === 'hideout'))?.codename ?? hack.title}
-            {...HACKS[hack.kind]}
-            {...(hack.kind === 'hideout' ? D.breach : D.quick)}
+            {...HACKS[hack.kind]!}
+            size={Math.max(3, (hack.kind === 'hideout' ? D.breach : D.quick).size - perks.size)}
+            seconds={(hack.kind === 'hideout' ? D.breach : D.quick).seconds + perks.seconds}
             onResult={(ok) => {
               game.current?.finishHack(hack, ok)
               setHack(null)
@@ -445,7 +558,7 @@ export default function OpenCity({
   )
 }
 
-function BigMap({ game, onClose }: { game: React.RefObject<CityGame | null>; onClose: () => void }) {
+function BigMap({ game, w, onClose }: { game: React.RefObject<CityGame | null>; w: WorldState; onClose: () => void }) {
   const ref = useRef<HTMLCanvasElement>(null)
   useEffect(() => {
     const ctx = ref.current?.getContext('2d')
@@ -453,22 +566,62 @@ function BigMap({ game, onClose }: { game: React.RefObject<CityGame | null>; onC
   }, [game])
   const legend = [
     ['#ffffff', 'You and cars'],
+    ['#ffb547', 'Objective, scam caller'],
     ['#ff2e4d', 'Scam call now'],
     ['#36e2ff', 'Hideout'],
-    ['#ffb547', 'Scam caller'],
     ['#7b8aa8', 'Street camera'],
+    ['#5aa2ff', 'Cash machine'],
+    ['#ff8fa0', 'Fake QR code'],
+    ['#c08bff', 'Billboard'],
+    ['#ffe14d', 'Power box'],
+    ['#d98b4a', 'Tea stall'],
+    ['#c79be6', 'Metro'],
   ]
+  const perks = perksOf(w)
+  const next = RANKS[perks.rank + 1]
+  const xp = w.baseXp + w.xp
   return (
-    <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/85 p-4" role="dialog" aria-label="City map" onClick={onClose}>
-      <canvas ref={ref} width={1100} height={1100} className="aspect-square max-h-[78dvh] w-auto max-w-full rounded-2xl border border-white/20" />
-      <ul className="flex flex-wrap justify-center gap-x-4 gap-y-1 text-sm">
-        {legend.map(([c, t]) => (
-          <li key={t} className="flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full" style={{ background: c }} /> {t}
-          </li>
-        ))}
-      </ul>
-      <p className="text-xs text-white/60">{TOUCH ? 'Tap to close' : 'Tab or click to close'}</p>
+    <div className="absolute inset-0 z-20 overflow-y-auto bg-[#070a12]/92 p-4" role="dialog" aria-label="City map and side jobs" onClick={onClose}>
+      <div className="mx-auto flex min-h-full max-w-6xl flex-col items-center justify-center gap-5 md:flex-row md:items-start">
+        <canvas ref={ref} width={1100} height={1100} className="aspect-square max-h-[86dvh] w-full max-w-[86dvh] rounded-xl border border-white/20" />
+        <div className="w-full shrink-0 md:w-80">
+          <h2 className="font-display text-3xl leading-none tracking-wide">Side jobs</h2>
+          <ul className="mt-3 space-y-2.5">
+            {JOBS.map((j) => {
+              const n = Math.min(j.total, w[j.id].length)
+              return (
+                <li key={j.id}>
+                  <div className="flex justify-between gap-3 text-sm">
+                    <b className={n >= j.total ? 'text-safe' : ''}>{j.title}</b>
+                    <span className="font-mono text-white/70">
+                      {n}/{j.total}
+                    </span>
+                  </div>
+                  <p className="text-xs leading-snug text-white/65">{j.desc}</p>
+                  <div className="mt-1 h-1 overflow-hidden rounded-sm bg-white/15">
+                    <div className={`h-full ${n >= j.total ? 'bg-safe' : 'bg-amber'}`} style={{ width: `${(n / j.total) * 100}%` }} />
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+          <h2 className="mt-5 font-display text-3xl leading-none tracking-wide">{RANKS[perks.rank].title}</h2>
+          <p className="mt-1 text-sm text-white/75">{RANKS[perks.rank].perk}</p>
+          {next && (
+            <p className="mt-1 text-sm text-amber">
+              {next.title} in {next.xp - xp} XP: {next.perk.toLowerCase()}
+            </p>
+          )}
+          <ul className="mt-5 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+            {legend.map(([c, t]) => (
+              <li key={t} className="flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: c }} /> {t}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-4 text-xs text-white/60">{TOUCH ? 'Tap to close' : 'Tab or click to close'}</p>
+        </div>
+      </div>
     </div>
   )
 }
@@ -515,7 +668,7 @@ function TouchPad({ game, action, nearCar, driving, onHack, onCar }: { game: Rea
           </button>
         )}
         <button type="button" onClick={onHack} disabled={!action} className="flex h-16 items-center gap-2 rounded-full bg-cyan px-6 font-semibold text-black disabled:bg-white/20 disabled:text-white/60">
-          {action === 'Cut the call' ? <PhoneOff size={20} /> : action ? <Zap size={20} /> : <Crosshair size={20} />} {action ?? 'Aim at someone'}
+          {action === 'Cut the call' ? <PhoneOff size={20} /> : action?.startsWith('Pe') || action?.startsWith('Pull') ? <Hand size={20} /> : action ? <Zap size={20} /> : <Crosshair size={20} />} {action ?? 'Aim at something'}
         </button>
       </div>
     </>

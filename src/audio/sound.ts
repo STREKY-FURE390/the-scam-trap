@@ -2,7 +2,7 @@
  * All sound is synthesised with the Web Audio API, so there are no audio files.
  * The AudioContext is only created after the first user gesture (no autoplay).
  */
-export type Sfx = 'click' | 'hover' | 'notify' | 'warning' | 'success' | 'fail' | 'mission' | 'clue' | 'whoosh' | 'heart' | 'buzz' | 'swipe' | 'cash'
+export type Sfx = 'click' | 'hover' | 'notify' | 'warning' | 'success' | 'fail' | 'mission' | 'clue' | 'whoosh' | 'heart' | 'buzz' | 'swipe' | 'cash' | 'pickup' | 'peel' | 'glitch' | 'bark' | 'alarm' | 'powerdown' | 'crash' | 'thunder'
 
 class SoundEngine {
   private ctx: AudioContext | null = null
@@ -103,6 +103,39 @@ class SoundEngine {
       case 'cash':
         this.tone(300, 0.25, 'sawtooth', 0.09, 0, 90)
         this.tone(200, 0.5, 'square', 0.05, 0.1, 60)
+        break
+      case 'pickup':
+        this.tone(740, 0.09, 'triangle', 0.14)
+        this.tone(1108, 0.16, 'triangle', 0.12, 0.07)
+        break
+      case 'peel':
+        this.noiseBurst(0.28)
+        this.tone(1200, 0.12, 'sine', 0.06, 0.24, 1700)
+        break
+      case 'glitch':
+        for (let i = 0; i < 7; i++) this.tone(200 + ((i * 547) % 1700), 0.05, 'square', 0.05, i * 0.055)
+        this.tone(660, 0.4, 'triangle', 0.1, 0.42)
+        break
+      case 'bark':
+        for (const d of [0, 0.2]) {
+          this.tone(420, 0.09, 'sawtooth', 0.1, d, 190)
+          this.tone(260, 0.1, 'square', 0.05, d + 0.01, 120)
+        }
+        break
+      case 'alarm':
+        for (let i = 0; i < 8; i++) this.tone(i % 2 ? 760 : 1010, 0.2, 'square', 0.035, i * 0.24)
+        break
+      case 'powerdown':
+        this.tone(420, 1.1, 'sawtooth', 0.09, 0, 34)
+        this.noiseBurst(0.35)
+        break
+      case 'crash':
+        this.noiseBurst(0.3)
+        this.tone(90, 0.3, 'square', 0.2, 0, 40)
+        break
+      case 'thunder':
+        this.tone(58, 2.6, 'sawtooth', 0.09, 0.1, 24)
+        this.tone(41, 3.2, 'sine', 0.3, 0.2, 22)
         break
     }
   }
@@ -208,6 +241,74 @@ class SoundEngine {
     this.ambNodes = []
     this.ambGain = null
   }
+  private engine: { o: OscillatorNode; o2: OscillatorNode; f: BiquadFilterNode; g: GainNode } | null = null
+  /** The car you are driving: pitch follows speed. Null when you get out. */
+  setEngine(speed: number | null) {
+    if (!this.ctx || !this.master) return
+    const t = this.ctx.currentTime
+    if (speed === null) {
+      const e = this.engine
+      if (!e) return
+      this.engine = null
+      e.g.gain.setTargetAtTime(0, t, 0.12)
+      e.o.stop(t + 0.8)
+      e.o2.stop(t + 0.8)
+      return
+    }
+    if (!this.engine) {
+      const [o, o2] = [this.ctx.createOscillator(), this.ctx.createOscillator()]
+      const f = this.ctx.createBiquadFilter()
+      const g = this.ctx.createGain()
+      o.type = 'sawtooth'
+      o2.type = 'triangle'
+      f.type = 'lowpass'
+      g.gain.value = 0
+      o.connect(f)
+      o2.connect(f)
+      f.connect(g).connect(this.master)
+      o.start()
+      o2.start()
+      this.engine = { o, o2, f, g }
+    }
+    // Five gears: the note climbs, drops back and climbs again.
+    const gear = Math.min(4, Math.floor(speed / 6))
+    const note = 46 + (speed - gear * 6) * 6 + gear * 7
+    this.engine.o.frequency.setTargetAtTime(note, t, 0.07)
+    this.engine.o2.frequency.setTargetAtTime(note * 1.5, t, 0.07)
+    this.engine.f.frequency.setTargetAtTime(240 + speed * 26, t, 0.1)
+    this.engine.g.gain.setTargetAtTime(0.045 + speed * 0.0012, t, 0.1)
+  }
+
+  private rain: { s: AudioBufferSourceNode; g: GainNode } | null = null
+  /** Rain on the street, 0 to 1. */
+  setRain(level: number) {
+    if (!this.ctx || !this.master) return
+    const t = this.ctx.currentTime
+    if (!level) {
+      this.rain?.g.gain.setTargetAtTime(0, t, 0.3)
+      this.rain?.s.stop(t + 1.5)
+      this.rain = null
+      return
+    }
+    if (this.rain) return
+    const buf = this.ctx.createBuffer(1, this.ctx.sampleRate * 3, this.ctx.sampleRate)
+    const d = buf.getChannelData(0)
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1
+    const s = this.ctx.createBufferSource()
+    s.buffer = buf
+    s.loop = true
+    const f = this.ctx.createBiquadFilter()
+    f.type = 'bandpass'
+    f.frequency.value = 2600
+    f.Q.value = 0.35
+    const g = this.ctx.createGain()
+    g.gain.value = 0
+    g.gain.setTargetAtTime(0.05 * level, t, 1)
+    s.connect(f).connect(g).connect(this.master)
+    s.start()
+    this.rain = { s, g }
+  }
+
   /** Lower ambience while a video with its own soundtrack plays. */
   duck(on: boolean) {
     if (this.ambGain && this.ctx) this.ambGain.gain.setTargetAtTime(on ? 0.08 : 0.5, this.ctx.currentTime, 0.4)

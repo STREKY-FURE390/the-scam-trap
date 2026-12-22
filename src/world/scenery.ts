@@ -7,6 +7,7 @@ import * as THREE from 'three'
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js'
 import { BLOCK, GRID, HALF, ROAD, SIZE, blockMin, rng, roadCenter, type City, type Vec2 } from './city'
 import { canvasTexture, mergeColoured } from './geo'
+import type { Mood } from './moods'
 
 export const FOG = 0x1b2236
 
@@ -23,11 +24,29 @@ export interface Scenery {
   posts: Post[]
   sky: THREE.Mesh
   /** Set per frame. */
-  uniforms: { time: { value: number }; reflect: { value: number }; eye: { value: THREE.Vector3 } }
+  uniforms: Uniforms
+  setMood: (m: Mood) => void
+  /** Turns the lamps near these points off (radius in metres), and the rest back on. */
+  setDark: (spots: (Vec2 & { r: number })[]) => void
+  /** Junctions whose signals are held red, as "i-j". */
+  setSignals: (red: Set<string>) => void
+  /** Hanging lights of every signal, for aiming. */
+  signals: (Vec2 & { id: string })[]
   setReflection: (on: boolean) => void
   /** Puts the nearest buildings first in the draw order, so hidden ones cost almost nothing. */
   sortFor: (x: number, z: number) => void
   dispose: () => void
+}
+
+interface Uniforms {
+  time: { value: number }
+  reflect: { value: number }
+  eye: { value: THREE.Vector3 }
+  rain: { value: number }
+  flash: { value: number }
+  walls: { value: THREE.Color }
+  /** x, z, radius, strength of each blackout. */
+  dark: { value: THREE.Vector4[] }
 }
 
 type M4 = THREE.Matrix4
@@ -39,7 +58,8 @@ export function buildScenery(scene: THREE.Scene, city: City): Scenery {
   for (let i = 0; i < 8; i++) r()
   const lamps: Vec2[] = []
   const posts: Post[] = []
-  const uniforms = { time: { value: 0 }, reflect: { value: 1 }, eye: { value: new THREE.Vector3() } }
+  const uniforms: Uniforms = { time: { value: 0 }, reflect: { value: 1 }, eye: { value: new THREE.Vector3() }, rain: { value: 0 }, flash: { value: 0 }, walls: { value: new THREE.Color(0) }, dark: { value: [0, 1, 2].map(() => new THREE.Vector4()) } }
+  const skyLook = { uFog: { value: new THREE.Color(FOG) }, uTop: { value: new THREE.Color(0x02030a) }, uGlow: { value: new THREE.Vector3() }, uGlowAt: { value: new THREE.Vector2(0, 1) }, uStars: { value: 0 }, uClouds: { value: 0.85 } }
 
   const inst = (geo: THREE.BufferGeometry, mat: THREE.Material, list: M4[], shadow = false) => {
     const m = new THREE.InstancedMesh(geo, mat, Math.max(1, list.length))
@@ -63,20 +83,28 @@ export function buildScenery(scene: THREE.Scene, city: City): Scenery {
       side: THREE.BackSide,
       depthWrite: false,
       fog: false,
-      uniforms: { uTime: uniforms.time, uFog: { value: new THREE.Color(FOG) } },
+      uniforms: { uTime: uniforms.time, uFlash: uniforms.flash, ...skyLook },
       vertexShader: 'varying vec3 vD; void main(){ vD = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
       fragmentShader: `
-        varying vec3 vD; uniform float uTime; uniform vec3 uFog;
+        varying vec3 vD; uniform float uTime; uniform float uFlash; uniform vec3 uFog; uniform vec3 uTop; uniform vec3 uGlow; uniform vec2 uGlowAt; uniform float uStars; uniform float uClouds;
         float h(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
         float n(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(h(i),h(i+vec2(1,0)),f.x), mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x), f.y); }
         float fbm(vec2 p){ float a=0.5, s=0.0; for(int i=0;i<5;i++){ s+=a*n(p); p=p*2.03+7.1; a*=0.5; } return s; }
         void main(){
           vec3 d = normalize(vD);
           float y = max(d.y, 0.0);
-          vec3 col = mix(uFog, vec3(0.006,0.010,0.024), pow(y, 0.42));
+          vec3 col = mix(uFog, uTop, pow(y, 0.42));
+          float side = 0.5 + 0.5 * dot(normalize(d.xz + 1e-5), uGlowAt);
+          col += uGlow * exp(-y * 5.5) * (0.12 + 0.88 * side * side * side);
+          // Stars: one bright point in some cells of a grid wrapped round the sky.
+          vec2 sg = vec2(atan(d.x, d.z) * 60.0, d.y * 90.0);
+          vec2 sc = fract(sg) - 0.5;
+          float st = step(0.965, h(floor(sg))) * smoothstep(0.16, 0.0, length(sc)) * (0.6 + 0.4 * sin(uTime * 2.0 + h(floor(sg)) * 90.0));
+          col += vec3(0.8, 0.85, 1.0) * st * uStars * smoothstep(0.12, 0.5, y);
           vec2 q = d.xz / (y + 0.16) * 1.3 + uTime * 0.006;
           float c = smoothstep(0.38, 0.8, fbm(q)) * smoothstep(0.02, 0.3, y);
-          col = mix(col, vec3(0.045,0.046,0.066) + vec3(0.05,0.03,0.014) * (1.0 - y), c * 0.85);
+          col = mix(col, uTop * 0.7 + uFog * 0.75 + uGlow * 0.3 * exp(-y * 2.5) * side, c * uClouds);
+          col += vec3(0.55, 0.6, 0.9) * uFlash * (0.25 + c);
           vec3 md = normalize(vec3(0.42, 0.62, 0.3));
           float m = dot(d, md);
           col += vec3(0.75,0.8,0.95) * smoothstep(0.9993, 0.9996, m) * (1.0 - c * 0.7);
@@ -127,10 +155,11 @@ export function buildScenery(scene: THREE.Scene, city: City): Scenery {
     s.uniforms.uMirror = textureMatrix
     s.uniforms.uTime = uniforms.time
     s.uniforms.uReflect = uniforms.reflect
+    s.uniforms.uRain = uniforms.rain
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nuniform mat4 uMirror; varying vec4 vM; varying vec3 vW;').replace('#include <project_vertex>', '#include <project_vertex>\nvM = uMirror * vec4(position, 1.0); vW = (modelMatrix * vec4(position, 1.0)).xyz;')
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', `#include <common>
-        uniform sampler2D tMirror; uniform float uTime; uniform float uReflect; varying vec4 vM; varying vec3 vW;
+        uniform sampler2D tMirror; uniform float uTime; uniform float uReflect; uniform float uRain; varying vec4 vM; varying vec3 vW;
         float hh(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
         float nn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(hh(i),hh(i+vec2(1,0)),f.x), mix(hh(i+vec2(0,1)),hh(i+vec2(1,1)),f.x), f.y); }`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
@@ -149,7 +178,7 @@ export function buildScenery(scene: THREE.Scene, city: City): Scenery {
         float away = length(cameraPosition - vW);
         vec2 grain = vec2(nn(vW.xz * 38.0), nn(vW.xz * 38.0 + 31.0)) - 0.5;
         grain *= vec2(1.0, 2.2) / (1.0 + away * 0.05);
-        vec2 uvM = vM.xy / vM.w + grain * mix(0.03, 0.0015, pool) + rip * 0.005 * pool / (1.0 + away * 0.12);
+        vec2 uvM = vM.xy / vM.w + grain * mix(0.03, 0.0015, pool) + rip * 0.007 * uRain * pool / (1.0 + away * 0.12);
         float sp = mix(0.035, 0.002, pool);
         vec3 mir = texture2D(tMirror, uvM).rgb * 0.34 + texture2D(tMirror, uvM + vec2(0.0, sp)).rgb * 0.24 + texture2D(tMirror, uvM - vec2(0.0, sp)).rgb * 0.24 + texture2D(tMirror, uvM + vec2(sp * 0.4, sp * 2.0)).rgb * 0.18;
         float fres = pow(1.0 - clamp(normalize(cameraPosition - vW).y, 0.0, 1.0), 3.0);
@@ -345,7 +374,7 @@ export function buildScenery(scene: THREE.Scene, city: City): Scenery {
   small(inst(benchGeo(), vcol(0.7, 0.1), benches, true))
 
   /* ───────── Buildings ───────── */
-  const facade = facadeMaterial(uniforms.time)
+  const facade = facadeMaterial(uniforms)
   const bs = city.buildings
   const walls = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), facade, bs.length)
   walls.frustumCulled = false
@@ -474,7 +503,7 @@ export function buildScenery(scene: THREE.Scene, city: City): Scenery {
       if (!city.parks.some((p) => Math.abs(p.x - x0 - BLOCK / 2) < 1 && Math.abs(p.z - z0 - BLOCK / 2) < 1) && r() < 0.55) bench(x0 + BLOCK - 0.75, z0 + 19, -Math.PI / 2)
     }
   inst(lampGeo(), vcol(0.45, 0.5), poles, true)
-  inst(new THREE.BoxGeometry(0.3, 0.05, 0.62), new THREE.MeshBasicMaterial({ color: new THREE.Color(4.2, 3.0, 1.7) }), glows)
+  const lampHeads = inst(new THREE.BoxGeometry(0.3, 0.05, 0.62), new THREE.MeshBasicMaterial({ color: new THREE.Color(4.2, 3.0, 1.7) }), glows)
   const pool = canvasTexture(128, 128, (g) => {
     const q = g.createRadialGradient(64, 64, 0, 64, 64, 64)
     q.addColorStop(0, 'rgba(255,196,120,0.5)')
@@ -483,7 +512,7 @@ export function buildScenery(scene: THREE.Scene, city: City): Scenery {
     g.fillStyle = q
     g.fillRect(0, 0, 128, 128)
   })
-  inst(flat(15, 15), new THREE.MeshBasicMaterial({ map: pool, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.55, polygonOffset: true, polygonOffsetFactor: -4 }), pools)
+  const lampPools = inst(flat(15, 15), new THREE.MeshBasicMaterial({ map: pool, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.55, polygonOffset: true, polygonOffsetFactor: -4 }), pools)
   const halo = canvasTexture(64, 64, (g) => {
     const q = g.createRadialGradient(32, 32, 0, 32, 32, 32)
     q.addColorStop(0, 'rgba(255,214,150,0.6)')
@@ -505,6 +534,7 @@ export function buildScenery(scene: THREE.Scene, city: City): Scenery {
   // Amber signals on two corners of every inner junction.
   const signals: M4[] = []
   const blink: M4[] = []
+  const hanging: (Vec2 & { id: string })[] = []
   for (let i = 1; i < GRID; i++)
     for (let j = 1; j < GRID; j++) {
       for (const s of [1, -1]) {
@@ -514,12 +544,61 @@ export function buildScenery(scene: THREE.Scene, city: City): Scenery {
         signals.push(at(x, 0.1, z, ry))
         posts.push({ x, z, r: 0.16 })
         blink.push(at(x + Math.sin(ry) * 2.7, 5.05, z + Math.cos(ry) * 2.7, 0))
+        hanging.push({ id: `${i}-${j}`, x: x + Math.sin(ry) * 2.7, z: z + Math.cos(ry) * 2.7 })
       }
     }
   inst(signalGeo(), vcol(0.5, 0.4), signals, true)
-  const amber = new THREE.MeshBasicMaterial({ color: new THREE.Color(4, 1.7, 0.2) })
-  const amberOn = inst(new THREE.SphereGeometry(0.115, 10, 8), amber, blink)
-  amberOn.onBeforeRender = () => amber.color.setRGB(4, 1.7, 0.2).multiplyScalar(uniforms.time.value % 1.2 < 0.6 ? 1 : 0.06)
+  const bulbs = inst(new THREE.SphereGeometry(0.115, 10, 8), new THREE.MeshBasicMaterial(), blink)
+  let red = new Set<string>()
+  let shown = ''
+  const showBulbs = () => {
+    const on = uniforms.time.value % 1.2 < 0.6
+    const key = `${on}${[...red].join()}`
+    if (key === shown) return
+    shown = key
+    hanging.forEach((q, i) => {
+      const held = red.has(q.id)
+      bulbs.setMatrixAt(i, held ? at(q.x, 5.25, q.z, 0, 1.7) : blink[i])
+      bulbs.setColorAt(i, held ? c.setRGB(6, 0.25, 0.3) : c.setRGB(4, 1.7, 0.2).multiplyScalar(on ? 1 : 0.06))
+    })
+    bulbs.instanceMatrix.needsUpdate = true
+    bulbs.instanceColor!.needsUpdate = true
+  }
+  showBulbs()
+  bulbs.onBeforeRender = showBulbs
+
+  let out = ''
+  const setDark = (spots: (Vec2 & { r: number })[]) => {
+    const key = spots.map((q) => `${q.x},${q.z}`).join('|')
+    uniforms.dark.value.forEach((v, i) => (spots[i] ? v.set(spots[i].x, spots[i].z, spots[i].r, 1) : v.set(0, 0, 1, 0)))
+    if (key === out) return
+    out = key
+    const zero = new THREE.Matrix4().makeScale(0, 0, 0)
+    const hpos = hp.getAttribute('position') as THREE.BufferAttribute
+    lamps.forEach((l, i) => {
+      const off = spots.some((q) => Math.hypot(q.x - l.x, q.z - l.z) < q.r)
+      lampHeads.setMatrixAt(i, off ? zero : glows[i])
+      for (const k of [i * 2, i * 2 + 1]) lampPools.setMatrixAt(k, off ? zero : pools[k])
+      hpos.setY(i, off ? -50 : 6.2)
+    })
+    lampHeads.instanceMatrix.needsUpdate = lampPools.instanceMatrix.needsUpdate = hpos.needsUpdate = true
+  }
+
+  const setMood = (m: Mood) => {
+    const fog = scene.fog as THREE.FogExp2
+    fog.color.set(m.fog)
+    fog.density = m.density
+    ;(scene.background as THREE.Color).set(m.fog)
+    skyLook.uFog.value.set(m.fog)
+    skyLook.uTop.value.set(m.zenith)
+    const g = c.set(m.glow)
+    skyLook.uGlow.value.set(g.r, g.g, g.b).multiplyScalar(m.glowPower)
+    skyLook.uGlowAt.value.set(Math.sin(m.glowAt), Math.cos(m.glowAt))
+    skyLook.uStars.value = m.stars
+    skyLook.uClouds.value = m.clouds
+    uniforms.rain.value = m.rain
+    uniforms.walls.value.set(m.sky).multiplyScalar(m.walls)
+  }
 
   const sortable = [walls, skyline].map((mesh) => ({ mesh, m: (mesh.instanceMatrix.array as Float32Array).slice(), c: (mesh.instanceColor!.array as Float32Array).slice(), order: Array.from({ length: mesh.count }, (_, i) => i) }))
   const sortFor = (x: number, z: number) => {
@@ -537,6 +616,10 @@ export function buildScenery(scene: THREE.Scene, city: City): Scenery {
 
   return {
     sortFor,
+    setMood,
+    setDark,
+    setSignals: (next) => (red = next),
+    signals: hanging,
     lamps,
     posts,
     sky,
@@ -553,10 +636,10 @@ const neonStrips: { m: M4; c: number }[] = []
 
 /* ───────── Facades: windows with rooms behind them ───────── */
 
-function facadeMaterial(time: { value: number }) {
+function facadeMaterial(u: Uniforms) {
   return new THREE.ShaderMaterial({
     fog: true,
-    uniforms: { ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog), uTime: time },
+    uniforms: { ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog), uTime: u.time, uWalls: u.walls, uFlash: u.flash, uDark: u.dark },
     vertexShader: `
       #include <common>
       #include <fog_pars_vertex>
@@ -573,7 +656,7 @@ function facadeMaterial(time: { value: number }) {
     fragmentShader: `
       #include <common>
       #include <fog_pars_fragment>
-      uniform float uTime;
+      uniform float uTime; uniform vec3 uWalls; uniform float uFlash; uniform vec4 uDark[3];
       varying vec3 vP; varying vec3 vL; varying vec3 vN; varying vec3 vTint; varying vec3 vSize; varying float vId;
       float h1(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
       float ns(vec2 p) { vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f); return mix(mix(h1(i), h1(i+vec2(1,0)), f.x), mix(h1(i+vec2(0,1)), h1(i+vec2(1,1)), f.x), f.y); }
@@ -694,7 +777,10 @@ function facadeMaterial(time: { value: number }) {
           light += vec3(0.62, 0.42, 0.24) * exp(-vP.y * 0.16) * (0.55 + 0.45 * ns(vec2((vP.x + vP.z) * 0.09, 1.0)));
           light *= 0.45 + 0.55 * smoothstep(-0.2, 1.6, vP.y);
           light *= 1.0 - 0.45 * band(vP.y, vSize.y - 1.0, vSize.y, 0.4);
-          col = wall * light * 1.15 + lit;
+          light += uWalls * (0.6 + 0.4 * vN.y + 0.5 * smoothstep(0.0, 30.0, vP.y)) + vec3(0.5, 0.55, 0.8) * uFlash;
+          float power = 1.0;
+          for (int i = 0; i < 3; i++) power *= 1.0 - uDark[i].w * (1.0 - smoothstep(uDark[i].z - 1.0, uDark[i].z + 1.0, length(vP.xz - uDark[i].xy)));
+          col = wall * light * 1.15 * (0.45 + 0.55 * power) + lit * mix(0.05, 1.0, power);
         }
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>

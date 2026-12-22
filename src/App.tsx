@@ -3,27 +3,31 @@ import { Award } from 'lucide-react'
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { Toasts, type Toast } from './components/ui'
 import { ACHIEVEMENTS } from './data/meta'
-import { clearSave, loadAchievements, loadSave, writeAchievements, type CitySave } from './game/storage'
+import { clearSave, loadAchievements, loadProfile, loadSave, writeAchievements, writeProfile, type CitySave, type Profile } from './game/storage'
 import type { Difficulty } from './game/types'
-import { CityBriefing, CityEnd } from './screens/CityScreens'
+import { CityEnd } from './screens/CityScreens'
 import { Intro } from './screens/Intro'
-import { MainMenu } from './screens/Menu'
-import { CreditsModal, DifficultyModal, HowToModal, PauseModal, SettingsModal } from './screens/Overlays'
+import { OPEN_CITY, Opening } from './screens/Opening'
+import { CreditsModal, HowToModal, PauseModal, SettingsModal } from './screens/Overlays'
 import { useSettings } from './settings'
-import type { WorldState } from './world/rules'
+import { cityReport, newWorld, type WorldState } from './world/rules'
+import { newNight } from './world/story'
 
 // The 3D city loads only when needed, so the menu stays fast.
 const loadCity = () => import('./screens/OpenCity')
 const OpenCity = lazy(loadCity)
 
-type Screen = 'menu' | 'intro' | 'briefing' | 'city' | 'end'
-type Overlay = null | 'difficulty' | 'settings' | 'howto' | 'credits' | 'pause'
+type Screen = 'menu' | 'intro' | 'city' | 'end'
+type Overlay = null | 'settings' | 'howto' | 'credits' | 'pause'
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>('menu')
-  const [difficulty, setDifficulty] = useState<Difficulty>('rookie')
-  const [resume, setResume] = useState<CitySave | null>(null)
-  const [night, setNight] = useState(0)
+  /** Where the opening screen starts: the title, or one of the nights. */
+  const [stop, setStop] = useState<number | null>(null)
+  /** The night being played, and where to stand if it came from a save. */
+  const [play, setPlay] = useState<{ run: number; world: WorldState; at: { x: number; z: number } | null } | null>(null)
+  const [profile, setProfile] = useState<Profile>(loadProfile)
+  const profileNow = useRef(profile)
   const [result, setResult] = useState<WorldState | null>(null)
   const [save, setSave] = useState<CitySave | null>(loadSave)
   const [overlay, setOverlay] = useState<Overlay>(null)
@@ -52,6 +56,21 @@ export default function App() {
     [toast],
   )
 
+  const saveProfile = useCallback((p: Profile) => {
+    profileNow.current = p
+    setProfile(p)
+    writeProfile(p)
+  }, [])
+  /** XP counts as soon as it is earned, even if the night is lost. */
+  const onProgress = useCallback(
+    (w: WorldState) => {
+      checkAchievements(w)
+      const xp = w.baseXp + w.xp
+      if (xp > profileNow.current.xp) saveProfile({ ...profileNow.current, xp })
+    },
+    [checkAchievements, saveProfile],
+  )
+
   const openOverlay = (o: Overlay, from: Overlay = null) => {
     setReturnTo(from)
     setOverlay(o)
@@ -61,42 +80,50 @@ export default function App() {
     setReturnTo(null)
   }
 
-  const enterCity = (from: CitySave | null) => {
-    setResume(from)
-    setNight((n) => n + 1)
+  const enterCity = (world: WorldState, at: { x: number; z: number } | null) => {
+    setPlay((p) => ({ run: (p?.run ?? 0) + 1, world, at }))
     setOverlay(null)
-    setScreen('city')
   }
-  const startNew = (d: Difficulty) => {
+  const startNight = (n: number, d: Difficulty) => {
     clearSave()
     setSave(null)
-    setDifficulty(d)
-    setOverlay(null)
+    const xp = profileNow.current.xp
+    const seed = Math.floor(Math.random() * 1e9)
+    enterCity(n === OPEN_CITY ? { ...newWorld(d, seed), baseXp: xp } : newNight(d, n, seed, xp), null)
     void loadCity()
-    // The cinematic plays once per visit; replays go straight to the briefing.
-    setScreen(screen === 'menu' ? 'intro' : 'briefing')
+    // The film belongs to the first night, the first time round.
+    setScreen(n === 0 && screen === 'menu' && !profileNow.current.nights[0] ? 'intro' : 'city')
   }
   const continueGame = () => {
     const s = loadSave()
     if (!s) return
-    setDifficulty(s.world.difficulty)
-    enterCity(s)
+    enterCity(s.world, { x: s.x, z: s.z })
+    setScreen('city')
   }
-  const quitToMenu = () => {
+  const toOpening = (n: number | null) => {
     setSave(loadSave())
     setOverlay(null)
+    setStop(n)
     setScreen('menu')
   }
+  const quitToMenu = () => toOpening(null)
   const pause = useCallback(() => setOverlay((o) => o ?? 'pause'), [])
   const onEnd = useCallback(
     (w: WorldState) => {
       clearSave()
       setSave(null)
-      checkAchievements(w)
+      onProgress(w)
+      if (w.over === 'win' && w.mode === 'story') {
+        const p = profileNow.current
+        const grade = cityReport(w).grade
+        const old = p.nights[w.night]
+        const rank = (g: string) => 'SABCD'.indexOf(g)
+        if (!old || rank(grade) < rank(old.grade)) saveProfile({ ...p, nights: { ...p.nights, [w.night]: { grade, difficulty: w.difficulty } } })
+      }
       setResult(w)
       setScreen('end')
     },
-    [checkAchievements],
+    [onProgress, saveProfile],
   )
 
   // Esc pauses the intro (the city handles its own keys); M mutes.
@@ -114,41 +141,44 @@ export default function App() {
 
   return (
     <div className="grain relative min-h-dvh">
-      {screen !== 'city' && <div className="vignette" />}
+      {(screen === 'intro' || screen === 'end') && <div className="vignette" />}
       <AnimatePresence mode="wait">
-        <motion.div key={screen === 'city' ? `city-${night}` : screen} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.5 }}>
+        <motion.div key={screen === 'city' ? `city-${play?.run}` : screen} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.5 }}>
           {screen === 'menu' && (
-            <MainMenu
+            <Opening
+              profile={profile}
               save={save}
               achievements={achievements}
-              onStart={() => openOverlay('difficulty')}
+              first={stop}
+              onPlay={startNight}
               onContinue={continueGame}
               onHowTo={() => openOverlay('howto')}
               onSettings={() => openOverlay('settings')}
               onCredits={() => openOverlay('credits')}
             />
           )}
-          {screen === 'intro' && <Intro paused={paused} onDone={() => setScreen('briefing')} />}
-          {screen === 'briefing' && <CityBriefing difficulty={difficulty} onStart={() => enterCity(null)} />}
-          {screen === 'city' && (
+          {screen === 'intro' && <Intro paused={paused} onDone={() => setScreen('city')} />}
+          {screen === 'city' && play && (
             <Suspense fallback={<p className="grid min-h-dvh place-items-center font-display text-3xl tracking-wide text-white/70">Building the city…</p>}>
-              <OpenCity key={night} difficulty={difficulty} resume={resume} paused={paused} onPause={pause} onProgress={checkAchievements} onEnd={onEnd} />
+              <OpenCity key={play.run} world={play.world} resume={play.at} paused={paused} onPause={pause} onProgress={onProgress} onEnd={onEnd} />
             </Suspense>
           )}
-          {screen === 'end' && result && <CityEnd world={result} earned={achievements} onReplay={() => openOverlay('difficulty')} onMenu={quitToMenu} />}
+          {screen === 'end' && result && <CityEnd world={result} earned={achievements} profile={profile} onPlay={(n) => startNight(n, result.difficulty)} onNights={() => toOpening(result.mode === 'story' ? result.night : OPEN_CITY)} onMenu={quitToMenu} />}
         </motion.div>
       </AnimatePresence>
 
-      <DifficultyModal open={overlay === 'difficulty'} hasSave={!!save} onClose={closeOverlay} onPick={startNew} />
       <SettingsModal
         open={overlay === 'settings'}
         onClose={closeOverlay}
+        allOpen={profile.allOpen}
+        onAllOpen={(allOpen) => saveProfile({ ...profileNow.current, allOpen })}
         onResetAll={() => {
           clearSave()
           writeAchievements([])
           earned.current = []
           setAchievements([])
           setSave(null)
+          saveProfile({ xp: 0, nights: {}, allOpen: false })
           toast({ title: 'All progress erased', tone: 'alert' })
         }}
       />
@@ -159,7 +189,7 @@ export default function App() {
         onResume={() => setOverlay(null)}
         onSettings={() => openOverlay('settings', 'pause')}
         onHowTo={() => openOverlay('howto', 'pause')}
-        onRestart={() => startNew(difficulty)}
+        onRestart={() => play && startNight(play.world.mode === 'story' ? play.world.night : OPEN_CITY, play.world.difficulty)}
         onQuit={quitToMenu}
       />
       <Toasts toasts={toasts} bottom={screen === 'city'} />
