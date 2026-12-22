@@ -144,6 +144,32 @@ export function mergeColoured(parts: { geo: THREE.BufferGeometry; color: number;
 }
 
 /** Gives a surface a little light of its own, in its own colour, so people stay readable in dark streets. */
+/**
+ * Many copies of one thing, split into squares of the city, so that the copies
+ * behind you (or outside the shadow map) are never sent to the graphics chip.
+ */
+export function tiled(scene: THREE.Scene, geo: THREE.BufferGeometry, mat: THREE.Material, list: THREE.Matrix4[], o: { shadow?: boolean; small?: boolean; colors?: number[]; tile?: number } = {}) {
+  const size = o.tile ?? 62
+  const groups = new Map<string, number[]>()
+  list.forEach((m, i) => {
+    const key = `${Math.floor(m.elements[12] / size)},${Math.floor(m.elements[14] / size)}`
+    groups.set(key, [...(groups.get(key) ?? []), i])
+  })
+  const c = new THREE.Color()
+  for (const ids of groups.values()) {
+    const m = new THREE.InstancedMesh(geo, mat, ids.length)
+    ids.forEach((id, i) => {
+      m.setMatrixAt(i, list[id])
+      if (o.colors) m.setColorAt(i, c.set(o.colors[id % o.colors.length]))
+    })
+    m.computeBoundingSphere()
+    m.castShadow = !!o.shadow
+    m.receiveShadow = true
+    if (o.small) m.layers.set(1)
+    scene.add(m)
+  }
+}
+
 export function selfLit(m: THREE.MeshStandardMaterial) {
   m.onBeforeCompile = (s) => {
     s.fragmentShader = s.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance += diffuseColor.rgb * 0.085;')

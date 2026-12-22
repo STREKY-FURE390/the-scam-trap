@@ -1,4 +1,4 @@
-import { AnimatePresence, motion } from 'framer-motion'
+import { motion } from 'framer-motion'
 import { Timer, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { sound } from '../audio/sound'
@@ -111,14 +111,16 @@ export function BreachPuzzle({ label, title, hint, size, seconds, onResult }: { 
           <Port side="right" row={start.endRow} size={size} live={solved} label="THEM" />
         </div>
 
-        <AnimatePresence>
-          {phase !== 'play' && (
-            <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className={`mt-4 rounded-xl p-3 text-center font-display text-2xl tracking-widest ${phase === 'won' ? 'bg-safe/15 text-safe' : 'bg-alert/15 text-alert'}`} role="status">
-              {phase === 'won' ? 'ACCESS GRANTED' : 'CONNECTION LOST'}
-            </motion.div>
+        {/* The result takes the place of the help line, so the panel keeps its height. */}
+        <div className="mt-3 flex h-10 items-center justify-center text-center" role="status">
+          {phase === 'play' ? (
+            <p className="text-[11px] text-white/60">Click a node to rotate it. Keyboard: arrows move, Space rotates, Esc aborts</p>
+          ) : (
+            <motion.p initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className={`w-full rounded-lg py-1 font-display text-2xl tracking-widest ${phase === 'won' ? 'bg-safe/15 text-safe' : 'bg-alert/15 text-alert'}`}>
+              {phase === 'won' ? 'Access granted' : 'Connection lost'}
+            </motion.p>
           )}
-        </AnimatePresence>
-        <p className="mt-3 text-center text-[11px] text-white/45">Click a node to rotate it · keyboard: arrows move, Space rotates, Esc aborts</p>
+        </div>
       </motion.div>
     </motion.div>
   )

@@ -440,7 +440,11 @@ export default function OpenCity({
 
           {/* Where to go */}
           {hud.goal && !frozen && !(target?.action && hud.goal.dist < 7) && (
-            <div className="absolute -translate-x-1/2 -translate-y-1/2 text-center" style={{ left: `${hud.goal.sx * 100}%`, top: `${hud.goal.sy * 100}%` }}>
+            <div
+              // Kept clear of the panels in the top corners, which fill the whole width on a phone.
+              className={`absolute -translate-x-1/2 -translate-y-1/2 text-center [--floor:14rem] ${hud.goal.sx < 0.27 ? 'lg:[--floor:11rem]' : hud.goal.sx > 0.75 ? 'lg:[--floor:14rem]' : 'lg:[--floor:2.5rem]'}`}
+              style={{ left: `${hud.goal.sx * 100}%`, top: `max(${hud.goal.sy * 100}%, var(--floor))` }}
+            >
               {hud.goal.arrow === null ? (
                 <svg width="26" height="26" viewBox="0 0 26 26" className="mx-auto drop-shadow-[0_0_6px_rgba(0,0,0,0.9)]" aria-hidden>
                   <path d="M13 3 23 13 13 23 3 13Z" fill="rgba(0,0,0,0.35)" stroke={hud.victims.length && (!kind || kind === 'cut') ? '#ff2e4d' : '#ffb547'} strokeWidth="3" />
@@ -455,7 +459,7 @@ export default function OpenCity({
           {/* Mission title card */}
           <AnimatePresence>
             {card !== null && now && !frozen && (
-              <motion.div initial={{ opacity: 0, x: -40 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.45 }} className="absolute left-1/2 top-[12%] w-[min(34rem,88vw)] -translate-x-1/2 text-center" role="status">
+              <motion.div initial={{ opacity: 0, x: -40 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.45 }} className="absolute left-1/2 top-[27%] w-[min(34rem,88vw)] lg:top-[12%] [@media(max-height:500px)]:top-[8%] -translate-x-1/2 text-center" role="status">
                 {card === 0 && <p className="text-sm text-white/85 drop-shadow-[0_1px_4px_#000]">{now.night.weather}</p>}
                 <p className="font-display text-5xl leading-none tracking-wide text-[#fff1dc] drop-shadow-[0_2px_10px_#000] sm:text-7xl">{now.mission.title}</p>
                 <p className="mt-2 text-base leading-snug text-white drop-shadow-[0_1px_5px_#000] [@media(max-height:500px)]:text-sm">{now.mission.brief}</p>

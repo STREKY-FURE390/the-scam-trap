@@ -5,7 +5,7 @@
  */
 import * as THREE from 'three'
 import { HALF, ROAD, blockMin, rng, roadCenter, type City } from './city'
-import { canvasTexture, mergeColoured } from './geo'
+import { canvasTexture, mergeColoured, tiled } from './geo'
 import { DECK_Y, METRO_Z, PILLARS, STATION, type Places, type Spot } from './places'
 import type { Post } from './scenery'
 
@@ -238,7 +238,7 @@ export function buildProps(scene: THREE.Scene, city: City, places: Places): Prop
     }
     for (const u of [-0.6, 0, 0.6]) posts.push({ ...off(s, 0, u), r: 0.5, low: true })
   })
-  tint(inst(new THREE.IcosahedronGeometry(1, 1), std({ roughness: 0.4 }), fruit), fruitTone)
+  tiled(scene, new THREE.IcosahedronGeometry(1, 1), std({ roughness: 0.4 }), fruit, { small: true, colors: fruitTone })
 
   /* ───────── Billboards ───────── */
   const ADS: [string, string, string, string, string][] = [
@@ -402,7 +402,7 @@ export function buildProps(scene: THREE.Scene, city: City, places: Places): Prop
   ]
   for (const z of [-0.52, 0.62]) scooter.push({ geo: new THREE.TorusGeometry(0.17, 0.055, 8, 18).rotateY(Math.PI / 2).translate(0, 0.225, z), color: 0x101113 }, { geo: new THREE.CylinderGeometry(0.1, 0.1, 0.06, 12).rotateZ(Math.PI / 2).translate(0, 0.225, z), color: 0x9aa0aa })
   for (const x of [-0.2, 0.2]) scooter.push({ geo: cyl(0.01, 0.01, 0.1, x, 1.1, 0.3, 4), color: 0x17181b }, { geo: ball(0.036, x * 1.08, 1.155, 0.3, 1.25, 0.8, 0.35, 8), color: 0x17181b })
-  tint(inst(mergeColoured(scooter), std({ vertexColors: true, roughness: 0.32, metalness: 0.25 }), places.scooters.map((s) => at(s.x, 0, s.z, s.ry)), { shadow: true }), [0x9a2230, 0x2a4f7c, 0x8f949c, 0x26282d, 0xc9a227, 0x2f6e55, 0xe4e2da, 0x5c2d63])
+  tiled(scene, mergeColoured(scooter), std({ vertexColors: true, roughness: 0.32, metalness: 0.25 }), places.scooters.map((s) => at(s.x, 0, s.z, s.ry)), { shadow: true, small: true, colors: [0x9a2230, 0x2a4f7c, 0x8f949c, 0x26282d, 0xc9a227, 0x2f6e55, 0xe4e2da, 0x5c2d63] })
   for (const s of places.scooters) posts.push({ x: s.x, z: s.z, r: 0.42, low: true })
 
   /* ───────── Street dogs ───────── */
@@ -595,7 +595,7 @@ function metro(scene: THREE.Scene, inst: (g: THREE.BufferGeometry, m: THREE.Mate
     )
     for (let i = -3; i <= 3; i++) deck.push({ geo: box(0.18, 4.4, 0.18, S.x + i * 8.6, DECK_Y + 4, S.z + s * 6.3), color: 0xd4d6da })
   }
-  const roof = new THREE.CylinderGeometry(9.4, 9.4, 58, 24, 1, true, -0.78, 1.56).rotateX(Math.PI / 2).rotateY(Math.PI / 2)
+  const roof = new THREE.CylinderGeometry(9.4, 9.4, 58, 24, 1, true, -0.78, 1.56).rotateX(-Math.PI / 2).rotateY(Math.PI / 2)
   deck.push({ geo: roof.translate(S.x, DECK_Y - 0.4, S.z), color: 0xc3c7cd })
   const shaft = { x: S.x + 9, z: S.z + ROAD / 2 - 0.95 }
   deck.push({ geo: box(1.7, DECK_Y + 4, 1.7, shaft.x, (DECK_Y + 4) / 2, shaft.z), color: 0x5b7482 }, { geo: box(1.9, 0.2, 1.9, shaft.x, 2.7, shaft.z), color: 0xd4d6da })

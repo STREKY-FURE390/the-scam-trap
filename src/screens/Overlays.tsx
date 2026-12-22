@@ -195,7 +195,7 @@ export function PauseModal({
         </div>
         {!confirm ? (
           <CineButton variant="danger" onClick={() => setConfirm(true)} icon={<RotateCcw size={18} />}>
-            Restart game
+            Restart this night
           </CineButton>
         ) : (
           <div className="rounded-xl border border-alert/40 bg-alert/10 p-3">

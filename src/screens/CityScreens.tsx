@@ -44,7 +44,6 @@ export function CityEnd({
     ['City losses', rupees(world.stolen), world.stolen ? 'text-alert' : 'text-safe'],
     ['Side jobs', `${jobs}/${JOBS.reduce((n, j) => n + j.total, 0)}`],
     ['Caught by guards', String(world.caught), world.caught ? 'text-alert' : 'text-safe'],
-    ['Phones and cameras', String(world.hackedCallers.length + world.hackedCams.length)],
     ['Time on the street', `${mins}m ${Math.floor(world.t % 60)}s`],
   ]
   // Lessons from calls you missed first, then from rings you took down.
@@ -79,32 +78,6 @@ export function CityEnd({
           <b className="font-mono text-amber">+{world.xp} XP</b>{' '}
           {rank > rankBefore ? `You are now ${RANKS[rank].title}. ${RANKS[rank].perk}.` : RANKS[rank + 1] ? `${RANKS[rank].title}. ${RANKS[rank + 1].xp - world.baseXp - world.xp} XP to ${RANKS[rank + 1].title}.` : RANKS[rank].title}
         </p>
-        {lessons.length > 0 && (
-          <section className="glass mt-4 rounded-2xl p-4">
-            <h2 className="font-display text-2xl tracking-wide">What beats these scams in real life</h2>
-            <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-white/85">
-              {lessons.map((l) => (
-                <li key={l}>{l}</li>
-              ))}
-            </ul>
-            <p className="mt-3 text-sm text-white/70">
-              In India, report cyber fraud right away: call <b className="text-white">1930</b> or visit <b className="text-white">cybercrime.gov.in</b>.
-            </p>
-          </section>
-        )}
-        <section className="mt-4">
-          <h2 className="font-display text-2xl tracking-wide">
-            Achievements {earned.length}/{ACHIEVEMENTS.length}
-          </h2>
-          <ul className="mt-2 grid gap-2 sm:grid-cols-2">
-            {ACHIEVEMENTS.map((a) => (
-              <li key={a.id} className={`rounded-xl border p-3 text-sm ${earned.includes(a.id) ? 'border-amber/50 bg-amber/10' : 'border-white/10 text-white/45'}`}>
-                <b>{a.title}</b>
-                <span className="block text-xs">{a.desc}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
         <div className="mt-6 flex flex-col gap-3 sm:flex-row">
           {won && next && (
             <CineButton variant="primary" onClick={() => onPlay(world.night + 1)} icon={<ArrowRight size={18} />}>
@@ -121,6 +94,32 @@ export function CityEnd({
             Main menu
           </CineButton>
         </div>
+        {lessons.length > 0 && (
+          <section className="glass mt-6 rounded-2xl p-4">
+            <h2 className="font-display text-2xl tracking-wide">What beats these scams in real life</h2>
+            <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-white/85">
+              {lessons.map((l) => (
+                <li key={l}>{l}</li>
+              ))}
+            </ul>
+            <p className="mt-3 text-sm text-white/70">
+              In India, report cyber fraud right away: call <b className="text-white">1930</b> or visit <b className="text-white">cybercrime.gov.in</b>.
+            </p>
+          </section>
+        )}
+        <section className="mt-6">
+          <h2 className="font-display text-2xl tracking-wide">
+            Achievements {earned.length}/{ACHIEVEMENTS.length}
+          </h2>
+          <ul className="mt-2 grid gap-2 sm:grid-cols-2">
+            {ACHIEVEMENTS.map((a) => (
+              <li key={a.id} className={`rounded-xl border p-3 text-sm ${earned.includes(a.id) ? 'border-amber/50 bg-amber/10' : 'border-white/10 text-white/45'}`}>
+                <b>{a.title}</b>
+                <span className="block text-xs">{a.desc}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
       </div>
     </main>
   )

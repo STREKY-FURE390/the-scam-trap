@@ -6,7 +6,7 @@
 import * as THREE from 'three'
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js'
 import { BLOCK, GRID, HALF, ROAD, SIZE, blockMin, rng, roadCenter, type City, type Vec2 } from './city'
-import { canvasTexture, mergeColoured } from './geo'
+import { canvasTexture, mergeColoured, tiled } from './geo'
 import type { Mood } from './moods'
 
 export const FOG = 0x1b2236
@@ -351,7 +351,7 @@ export function buildScenery(scene: THREE.Scene, city: City): Scenery {
       }
     }
   }
-  inst(treeTrunk(), std(0x4a382a, 0.95), trunks, true)
+  tiled(scene, treeTrunk(), std(0x4a382a, 0.95), trunks, { shadow: true })
   const leafMat = new THREE.MeshStandardMaterial({
     side: THREE.DoubleSide, alphaTest: 0.45, roughness: 0.85,
     map: canvasTexture(256, 256, (g) => {
@@ -369,9 +369,9 @@ export function buildScenery(scene: THREE.Scene, city: City): Scenery {
       }
     }),
   })
-  inst(treeCrown(r), leafMat, crowns, true)
-  small(inst(clumps(14, 0.9, r), leafMat, hedges, true))
-  small(inst(benchGeo(), vcol(0.7, 0.1), benches, true))
+  tiled(scene, treeCrown(r), leafMat, crowns, { shadow: true })
+  tiled(scene, clumps(14, 0.9, r), leafMat, hedges, { shadow: true, small: true })
+  tiled(scene, benchGeo(), vcol(0.7, 0.1), benches, { shadow: true, small: true })
 
   /* ───────── Buildings ───────── */
   const facade = facadeMaterial(uniforms)
@@ -442,9 +442,9 @@ export function buildScenery(scene: THREE.Scene, city: City): Scenery {
   scene.add(walls)
   inst(new THREE.BoxGeometry(1, 1, 1), std(0x77736d, 0.85), parapets)
   inst(new THREE.BoxGeometry(1, 1, 1), std(0x5f5d5b, 0.9), sheds)
-  small(inst(tankGeo(), vcol(0.6, 0.05), tanks))
+  tiled(scene, tankGeo(), vcol(0.6, 0.05), tanks, { small: true, tile: 90 })
   inst(mastGeo(), vcol(0.5, 0.6), masts)
-  small(inst(acGeo(), vcol(0.6, 0.2), units))
+  tiled(scene, acGeo(), vcol(0.6, 0.2), units, { small: true })
   const aw = inst(awningGeo(), new THREE.MeshStandardMaterial({ roughness: 0.85, side: THREE.DoubleSide }), awnings, true)
   awningColors.forEach((k, i) => aw.setColorAt(i, c.set(k)))
   const strips = inst(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial(), neonStrips.map((q) => q.m))
@@ -547,7 +547,7 @@ export function buildScenery(scene: THREE.Scene, city: City): Scenery {
         hanging.push({ id: `${i}-${j}`, x: x + Math.sin(ry) * 2.7, z: z + Math.cos(ry) * 2.7 })
       }
     }
-  inst(signalGeo(), vcol(0.5, 0.4), signals, true)
+  tiled(scene, signalGeo(), vcol(0.5, 0.4), signals, { shadow: true })
   const bulbs = inst(new THREE.SphereGeometry(0.115, 10, 8), new THREE.MeshBasicMaterial(), blink)
   let red = new Set<string>()
   let shown = ''
